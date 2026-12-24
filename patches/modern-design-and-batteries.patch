@@ -1,0 +1,1062 @@
+diff --git a/packages/flixlix-cards/energy-flow-card-plus/package.json b/packages/flixlix-cards/energy-flow-card-plus/package.json
+index 43274a0..6ec3b63 100644
+--- a/packages/flixlix-cards/energy-flow-card-plus/package.json
++++ b/packages/flixlix-cards/energy-flow-card-plus/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "energy-flow-card-plus",
+   "private": true,
+-  "version": "0.5.2",
++  "version": "0.5.2-fork.1",
+   "type": "module",
+   "description": "A power flow card for Home Assistant",
+   "keywords": [
+diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
+index b4eb622..78c67a4 100644
+--- a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
++++ b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
+@@ -274,3 +274,84 @@ describe("dot speed", () => {
+     expect(short.seconds / long.seconds).toBeCloseTo(Math.sqrt(short.pixels / long.pixels), 1);
+   });
+ });
++
++const batteryUnit = (id: string) => ({
++  name: `Battery ${id.toUpperCase()}`,
++  entity: { consumption: `sensor.${id}_out`, production: `sensor.${id}_in` },
++  state_of_charge: `sensor.${id}_soc`,
++});
++
++describe("several batteries", () => {
++  const states = {
++    "sensor.grid": "0",
++    "sensor.a_soc": sensor("20", { unit: "%" }),
++    "sensor.b_soc": sensor("64", { unit: "%" }),
++  };
++  const statistics = {
++    "sensor.grid": 5000,
++    "sensor.a_in": 1700,
++    "sensor.a_out": 1600,
++    "sensor.b_in": 900,
++    "sensor.b_out": 700,
++  };
++  const mount = (battery: object, width: number, extra: object = {}) =>
++    mountCard(
++      EnergyFlowCardPlus,
++      {
++        type: "custom:energy-flow-card-plus",
++        entities: { grid: { entity: "sensor.grid" }, battery, ...extra },
++      },
++      fakeHass({
++        states,
++        statistics,
++        energyCollection: energyCollection(day(1).start, day(1).end),
++      }),
++      { width }
++    );
++
++  test("each shows its own charge and energy, and their sum feeds the home", async () => {
++    const card = await mount({ batteries: [batteryUnit("a"), batteryUnit("b")] }, 500);
++    const units = [...card.root.querySelectorAll(".battery-unit")].map((element) =>
++      element.textContent?.replace(/\s+/g, " ").trim()
++    );
++    expect(units).toEqual(["20 % Battery A 1.7 kWh 1.6 kWh", "64 % Battery B 900 Wh 700 Wh"]);
++    // 5000 imported + 2300 discharged − 2600 charged
++    expect(card.text("span.home")).toBe("4.7 kWh");
++  });
++
++  test.for([
++    { width: 500, devices: 0, sideBySide: true },
++    { width: 340, devices: 2, sideBySide: false },
++  ])("the panel keeps clear of the home column at $width px", async (layout) => {
++    const devices = ["sensor.a_in", "sensor.b_in"]
++      .slice(0, layout.devices)
++      .map((entity) => ({ entity }));
++    const { root } = await mount(
++      { batteries: [batteryUnit("a"), batteryUnit("b")] },
++      layout.width,
++      {
++        individual: devices,
++      }
++    );
++    const box = (selector: string) => {
++      const element = root.querySelector(selector);
++      if (!element) {
++        throw new Error(`no ${selector}`);
++      }
++      return element.getBoundingClientRect();
++    };
++    const second = box(".battery-unit:last-child");
++    expect(second.top === box(".battery-unit").top).toBe(layout.sideBySide);
++    expect(box(".battery-bank").right).toBeLessThan(box("#home-circle").left);
++    expect(box(".battery-bank").left).toBeGreaterThan(box(".card-content").left);
++  });
++
++  test("a battery without its meters is refused", () => {
++    expect(() =>
++      new EnergyFlowCardPlus().setConfig({
++        type: "custom:energy-flow-card-plus",
++        entities: { battery: { batteries: [{ state_of_charge: "sensor.a_soc" }] } },
++      } as never)
++    ).toThrow("batteries[0]");
++  });
++});
+diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
+index 322bb20..c1020ef 100644
+--- a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
++++ b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
+@@ -22,6 +22,8 @@ import {
+   assertRenderableFlowCardConfig,
+   clickableEntitiesWithDefault,
+   displayZeroLinesWithDefaults,
++  withBatterySum,
++  withModernColors,
+ } from "@flixlix-cards/shared/utils/flow-card-config";
+ import { EntityActions } from "@flixlix-cards/shared/utils/entity-actions";
+ import { defaultValues, getDefaultConfig } from "@flixlix-cards/shared/utils/get-default-config";
+@@ -79,9 +81,14 @@ export class EnergyFlowCardPlus extends LitElement {
+   };
+ 
+   setConfig(config: EnergyFlowCardPlusConfig): void {
+-    assertRenderableFlowCardConfig(config);
++    const design = config.design ?? "modern";
++    const entities = withBatterySum(config.entities);
++    assertRenderableFlowCardConfig({ ...config, entities });
++    this.dataset.design = design;
+     this._config = {
+       ...config,
++      design,
++      entities: design === "modern" ? withModernColors(entities) : entities,
+       min_flow_rate: coerceNumber(config.min_flow_rate, defaultValues.minFlowRate),
+       max_flow_rate: coerceNumber(config.max_flow_rate, defaultValues.maxFlowRate),
+       base_decimals: coerceNumber(config.base_decimals, defaultValues.baseDecimals),
+@@ -91,7 +98,10 @@ export class EnergyFlowCardPlus extends LitElement {
+       max_expected_power: coerceNumber(config.max_expected_power, defaultValues.maxExpectedPower),
+       min_expected_power: coerceNumber(config.min_expected_power, defaultValues.minExpectedPower),
+       flow_rate_model: "relative",
+-      display_zero_lines: displayZeroLinesWithDefaults(config.display_zero_lines),
++      display_zero_lines: displayZeroLinesWithDefaults(
++        config.display_zero_lines ??
++          (design === "modern" ? { mode: "transparency", transparency: 70 } : undefined)
++      ),
+       clickable_entities: clickableEntitiesWithDefault(config.clickable_entities),
+     };
+   }
+diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts b/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts
+index 24c5e5c..6c6ed6f 100644
+--- a/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts
++++ b/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts
+@@ -1,6 +1,6 @@
+ import localize from "@flixlix-cards/shared/i18n";
+ import { displayZeroLinesSchema } from "@flixlix-cards/shared/ui-editor/schema/display-zero-lines";
+-import { FLOW_RATE_MODELS, TOPOLOGIES } from "@flixlix-cards/shared/types";
++import { DESIGNS, FLOW_RATE_MODELS, TOPOLOGIES } from "@flixlix-cards/shared/types";
+ import memoizeOne from "memoize-one";
+ import {
+   any,
+@@ -84,6 +84,7 @@ export const cardConfigStruct = assign(
+     sort_individual_devices: optional(boolean()),
+     allow_layout_break: optional(boolean()),
+     topology: optional(enums([...TOPOLOGIES])),
++    design: optional(enums([...DESIGNS])),
+ 
+     /* LEGACY - JUST TO AVOID ERRORS */
+     wh_threshold: optional(number()),
+@@ -100,6 +101,19 @@ export const generalConfigSchema = [
+     label: "Title",
+     selector: { text: {} },
+   },
++  {
++    name: "design",
++    label: "Design",
++    selector: {
++      select: {
++        mode: "dropdown",
++        options: [
++          { value: "modern", label: "Modern" },
++          { value: "classic", label: "Classic" },
++        ],
++      },
++    },
++  },
+ ] as const;
+ 
+ const advancedFieldsGrid = () => ({
+diff --git a/packages/shared/src/card-state/nodes.ts b/packages/shared/src/card-state/nodes.ts
+index 456a968..ce270b2 100644
+--- a/packages/shared/src/card-state/nodes.ts
++++ b/packages/shared/src/card-state/nodes.ts
+@@ -5,6 +5,7 @@ import {
+   type ActionConfigSet,
+   type BaseConfigEntity,
+   type BatteryObject,
++  type BatteryUnitObject,
+   type ConfigEntities,
+   type GridObject,
+   type HomeObject,
+@@ -87,7 +88,11 @@ const nodeActions = (entity: ActionConfigSet | undefined): ActionConfigSet => ({
+ });
+ 
+ /** A node's own `unit_of_measurement`, `unit_white_space` and `decimals`. */
+-const nodeFormat = (entity: BaseConfigEntity | undefined) => ({
++const nodeFormat = (
++  entity:
++    | Pick<BaseConfigEntity, "unit_of_measurement" | "unit_white_space" | "decimals">
++    | undefined
++) => ({
+   unit: entity?.unit_of_measurement,
+   unitWhiteSpace: entity?.unit_white_space,
+   decimals: entity?.decimals,
+@@ -245,7 +250,39 @@ const stateOfChargeFormat = (battery: ConfigEntities["battery"]) => ({
+   decimals: battery?.state_of_charge_decimals ?? 0,
+ });
+ 
+-export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObject => {
++const batteryUnits = ({ input, readings, format }: NodeContext): BatteryUnitObject[] => {
++  const { hass } = input;
++  const battery = input.config.entities.battery;
++  const socFormat = stateOfChargeFormat(battery);
++  const options = nodeFormat(battery);
++  return (battery?.batteries ?? []).flatMap((unit, index) => {
++    const reading = readings.batteryUnits?.[index];
++    if (!reading) {
++      return [];
++    }
++    const soc = unit.state_of_charge ? getEntityState(hass, unit.state_of_charge) : null;
++    const fallbackName = `${hass.localize("ui.panel.lovelace.cards.energy.energy_distribution.battery")} ${index + 1}`;
++    return {
++      entity: unit.entity,
++      state_of_charge: unit.state_of_charge,
++      name: computeFieldName(hass, { entity: unit.entity, name: unit.name }, fallbackName),
++      color: unit.color,
++      stateOfCharge: soc,
++      state: { toBattery: reading.into, fromBattery: reading.outOf },
++      display: {
++        toBattery: format(reading.into, options),
++        fromBattery: format(reading.outOf, options),
++        stateOfCharge: format(soc, socFormat),
++      },
++      tap_action: unit.tap_action,
++      hold_action: unit.hold_action,
++      double_tap_action: unit.double_tap_action,
++    };
++  });
++};
++
++export const batteryNode = (context: NodeContext): BatteryObject => {
++  const { input, balance, format } = context;
+   const { totals, flows } = balance;
+   const { hass } = input;
+   const { entities } = input.config;
+@@ -289,6 +326,7 @@ export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObj
+       icon_type: undefined,
+       circle_type: battery?.color_circle,
+     },
++    units: batteryUnits(context),
+   };
+ };
+ 
+diff --git a/packages/shared/src/card-state/readings/energy.ts b/packages/shared/src/card-state/readings/energy.ts
+index 76a681d..3dd56f8 100644
+--- a/packages/shared/src/card-state/readings/energy.ts
++++ b/packages/shared/src/card-state/readings/energy.ts
+@@ -99,6 +99,10 @@ export function energyReadings(
+     grid: twoWay(read, entities.grid?.entity),
+     solar: { total: read(entities.solar?.entity), secondary: 0 },
+     battery: twoWay(read, entities.battery?.entity),
++    batteryUnits: (entities.battery?.batteries ?? []).map(({ entity }) => ({
++      into: read(entity.production),
++      outOf: read(entity.consumption),
++    })),
+     home: entities.home?.override_state && entities.home.entity ? read(entities.home.entity) : null,
+     generator: generator ? read(generator) : null,
+     individuals: (entities.individual ?? []).map((individual) =>
+diff --git a/packages/shared/src/card-state/types.ts b/packages/shared/src/card-state/types.ts
+index b5410b1..c0c17e2 100644
+--- a/packages/shared/src/card-state/types.ts
++++ b/packages/shared/src/card-state/types.ts
+@@ -41,6 +41,8 @@ export type ReadyReadings = {
+   /** `secondary` is the part of `total` contributed by a summed secondary entity. */
+   solar: { total: number | null; secondary: number };
+   battery: TwoWayReading;
++  /** Each of `battery.batteries`, in config order; left out by cards that show one battery. */
++  batteryUnits?: { into: number | null; outOf: number | null }[];
+   /** The home entity's own reading, used when `override_state` is set. */
+   home: number | null;
+   /** The generator's reading during a power outage. */
+diff --git a/packages/shared/src/card-state/watched-entities.ts b/packages/shared/src/card-state/watched-entities.ts
+index 9ac3a7b..74826d5 100644
+--- a/packages/shared/src/card-state/watched-entities.ts
++++ b/packages/shared/src/card-state/watched-entities.ts
+@@ -30,6 +30,7 @@ export function watchedEntities(config: FlowCardPlusConfig): string[] {
+     config.entities;
+   const fields: (EntityField | undefined)[] = [
+     battery,
++    ...(battery?.batteries ?? []),
+     grid,
+     solar,
+     home,
+diff --git a/packages/shared/src/components/battery-bank.ts b/packages/shared/src/components/battery-bank.ts
+new file mode 100644
+index 0000000..42044a0
+--- /dev/null
++++ b/packages/shared/src/components/battery-bank.ts
+@@ -0,0 +1,90 @@
++import {
++  type BatteryUnitObject,
++  type CardMainContext,
++  type FlowCardPlusConfig,
++} from "@flixlix-cards/shared/types";
++import { convertColorListToHex } from "@flixlix-cards/shared/utils/convert-color";
++import { nonEmpty } from "@flixlix-cards/shared/utils/utils";
++import { html, nothing, type TemplateResult } from "lit";
++import { styleMap } from "lit/directives/style-map.js";
++
++const MISSING = "–";
++
++const unitStyle = ({ color, stateOfCharge }: BatteryUnitObject) => {
++  const hex = Array.isArray(color) ? convertColorListToHex(color) : color;
++  return styleMap({
++    ...(hex ? { "--battery-unit-color": hex } : {}),
++    "--battery-unit-level": `${Math.min(Math.max(stateOfCharge ?? 0, 0), 100)}%`,
++  });
++};
++
++const energyRow = (direction: "in" | "out", state: number | null, text: string) =>
++  html`<span class="battery-${direction} ${state ? "" : "none"}">
++    <ha-icon
++      class="small"
++      .icon=${direction === "in" ? "mdi:arrow-down" : "mdi:arrow-up"}
++    ></ha-icon>
++    ${state === null ? MISSING : text}
++  </span>`;
++
++const batteryUnit = (
++  main: CardMainContext,
++  config: FlowCardPlusConfig,
++  unit: BatteryUnitObject
++): TemplateResult => {
++  const clickable = config.clickable_entities;
++  const target = nonEmpty(unit.state_of_charge) ?? unit.entity.consumption;
++  return html`<div
++    class="battery-unit ${clickable ? "" : "pointer-events-none"}"
++    style=${unitStyle(unit)}
++    tabindex=${clickable ? 0 : nothing}
++    role=${clickable ? "button" : nothing}
++    title=${unit.name}
++    @click=${(e: MouseEvent) => {
++      main.onEntityClick(e, unit, target);
++    }}
++    @dblclick=${(e: MouseEvent) => {
++      main.onEntityDoubleClick(e, unit, target);
++    }}
++    @pointerdown=${(e: PointerEvent) => {
++      main.onEntityPointerDown(e, unit, target);
++    }}
++    @pointerup=${(e: PointerEvent) => {
++      main.onEntityPointerUp(e);
++    }}
++    @pointercancel=${(e: PointerEvent) => {
++      main.onEntityPointerUp(e);
++    }}
++    @keydown=${(e: { key: string; stopPropagation: () => void; target: HTMLElement }) => {
++      if (e.key === "Enter") {
++        main.openDetails(e, unit, target, "tap");
++      }
++    }}
++  >
++    <ha-ripple .disabled=${!clickable}></ha-ripple>
++    ${
++      unit.state_of_charge
++        ? html`<span class="battery-unit-charge">
++            <span class="battery-unit-cell"><span class="battery-unit-level"></span></span>
++            ${unit.stateOfCharge === null ? MISSING : unit.display.stateOfCharge}
++          </span>`
++        : nothing
++    }
++    <span class="battery-unit-name">${unit.name}</span>
++    ${energyRow("in", unit.state.toBattery, unit.display.toBattery)}
++    ${energyRow("out", unit.state.fromBattery, unit.display.fromBattery)}
++  </div>`;
++};
++
++/**
++ * Several batteries in one panel in the battery's slot, wider than the slot's column. The flow
++ * lines end on the panel's top edge (`measureFlowLayout`).
++ */
++export const batteryBank = (
++  main: CardMainContext,
++  config: FlowCardPlusConfig,
++  { units, columns }: { units: BatteryUnitObject[]; columns: number }
++) =>
++  html`<div class="circle-container battery" style="--flow-columns: ${columns}">
++    <div class="battery-bank">${units.map((unit) => batteryUnit(main, config, unit))}</div>
++  </div>`;
+diff --git a/packages/shared/src/components/flow-card.ts b/packages/shared/src/components/flow-card.ts
+index d2e40da..8cb080e 100644
+--- a/packages/shared/src/components/flow-card.ts
++++ b/packages/shared/src/components/flow-card.ts
+@@ -8,6 +8,7 @@ import { type HomeAssistant } from "custom-card-helpers";
+ import { html, nothing, type TemplateResult } from "lit";
+ import { auxiliaryElement } from "./auxiliary";
+ import { batteryElement } from "./battery";
++import { batteryBank } from "./battery-bank";
+ import { type FlowLayout } from "./flows/geometry";
+ import { flowElement } from "./flows/index";
+ import { gridElement } from "./grid";
+@@ -75,15 +76,29 @@ const middleRow = ({ main, config, cardState }: RowContext) => {
+   </div>`;
+ };
+ 
++const batterySlot = ({ main, config, cardState }: RowContext) => {
++  const { battery } = cardState.nodes;
++  const { hasGridColumn, hasRightIndividual } = cardState.layout;
++  if (!battery.has) {
++    return spacer;
++  }
++  return battery.units.length > 0
++    ? batteryBank(main, config, {
++        units: battery.units,
++        columns: 2 + Number(hasGridColumn) + Number(hasRightIndividual),
++      })
++    : batteryElement(main, config, battery);
++};
++
+ /** The auxiliary node, the battery and the bottom individual slots. */
+-const bottomRow = ({ main, config, cardState }: RowContext) => {
++const bottomRow = (rows: RowContext) => {
++  const { main, config, cardState } = rows;
+   const { nodes, individualSlots, layout, animate } = cardState;
+   if (!layout.showBottomRow) {
+     return spacer;
+   }
+   return html`<div class="row">
+-    ${gridColumn(layout, auxiliaryElement(main, config, nodes.auxiliary))}
+-    ${nodes.battery.has ? batteryElement(main, config, nodes.battery) : spacer}
++    ${gridColumn(layout, auxiliaryElement(main, config, nodes.auxiliary))} ${batterySlot(rows)}
+     ${individualElement(main, config, "left-bottom", { slot: individualSlots.leftBottom, animate })}
+     ${
+       layout.hasRightIndividual
+@@ -116,7 +131,7 @@ export const flowCard = (
+   return html`
+     <ha-card
+       .header=${config.title}
+-      class=${config.full_size ? "full-size" : ""}
++      class="${config.full_size ? "full-size" : ""} ${config.design === "modern" ? "modern" : ""}"
+       style=${config.style_ha_card ?? ""}
+     >
+       <div
+diff --git a/packages/shared/src/components/flows/geometry.ts b/packages/shared/src/components/flows/geometry.ts
+index 412b91a..09a3d13 100644
+--- a/packages/shared/src/components/flows/geometry.ts
++++ b/packages/shared/src/components/flows/geometry.ts
+@@ -21,6 +21,8 @@ export type FlowLayout = {
+   grid?: Ring;
+   solar?: Ring;
+   battery?: Ring;
++  /** Where a line from the left meets a battery that is no circle. */
++  batterySide?: Ring;
+   rightTop?: Ring;
+   rightBottom?: Ring;
+   /** Under the grid, left of the battery. */
+@@ -334,10 +336,10 @@ const gapBetween = (a: Ring, b: Ring) => Math.hypot(a.cx - b.cx, a.cy - b.cy) -
+ 
+ /** Straight up its axis into the grid, or straight across its axis into the battery. */
+ const auxiliaryLines = (
+-  { auxiliary, grid, battery }: FlowLayout,
++  { auxiliary, grid, battery, batterySide }: FlowLayout,
+   connectTo: AuxiliaryConnection
+ ): Lines => {
+-  const target = { grid, battery, none: undefined }[connectTo];
++  const target = { grid, battery: batterySide ?? battery, none: undefined }[connectTo];
+   if (!auxiliary || !target || gapBetween(auxiliary, target) < MIN_GAP) {
+     return {};
+   }
+diff --git a/packages/shared/src/components/flows/measure.ts b/packages/shared/src/components/flows/measure.ts
+index a3f658d..73dae36 100644
+--- a/packages/shared/src/components/flows/measure.ts
++++ b/packages/shared/src/components/flows/measure.ts
+@@ -19,6 +19,19 @@ const ringOf = (element: Element | null, origin: DOMRect): Ring | undefined => {
+   return { cx: x, cy: y, r: round(element.getBoundingClientRect().width / 2) };
+ };
+ 
++/** As big as a node's circle, touching the bank's top (or left) edge where the lines meet it. */
++const bankRings = (element: Element | null, origin: DOMRect, r: number) => {
++  if (!element) {
++    return undefined;
++  }
++  const box = element.getBoundingClientRect();
++  const { x, y } = center(element, origin);
++  return {
++    battery: { cx: x, cy: round(box.top - origin.top + r), r },
++    batterySide: { cx: round(box.left - origin.left + r), cy: y, r },
++  };
++};
++
+ /** The middle row's slots: the grid unless the card has none, the hub and the home, each 80px wide. */
+ const middleRow = (middle: Element, origin: DOMRect, radius: number) => {
+   const hubSlot = middle.querySelector(":scope > .hub");
+@@ -46,9 +59,11 @@ export const measureFlowLayout = (content: HTMLElement): FlowLayout | undefined
+     ringOf(content.querySelector(`.circle-container.${container} > .circle`), origin);
+   const grid = circle("grid");
+   const solar = circle("solar");
+-  const battery = circle("battery");
++  const batteryCircle = circle("battery");
+   const measuredHome = circle("home");
+-  const radius = (measuredHome ?? grid ?? solar ?? battery)?.r ?? 40;
++  const radius = (measuredHome ?? grid ?? solar ?? batteryCircle)?.r ?? 40;
++  const bank = bankRings(content.querySelector(".battery-bank"), origin, radius);
++  const battery = batteryCircle ?? bank?.battery;
+   const slots = middleRow(middle, origin, radius);
+   // A hidden home still receives the lines, at its empty slot.
+   const home = measuredHome ?? { cx: slots.homeX, cy: grid?.cy ?? slots.axisY, r: radius };
+@@ -60,6 +75,7 @@ export const measureFlowLayout = (content: HTMLElement): FlowLayout | undefined
+     grid,
+     solar,
+     battery,
++    ...(bank ? { batterySide: bank.batterySide } : {}),
+     rightTop: circle("individual-right-top"),
+     rightBottom: circle("individual-right-bottom"),
+     auxiliary: circle("auxiliary"),
+diff --git a/packages/shared/src/states/utils/statistic-ids.ts b/packages/shared/src/states/utils/statistic-ids.ts
+index 0b56b4e..a04db37 100644
+--- a/packages/shared/src/states/utils/statistic-ids.ts
++++ b/packages/shared/src/states/utils/statistic-ids.ts
+@@ -28,6 +28,7 @@ export const energyStatisticIds = (
+     ...new Set([
+       ...idsOf(entities.grid?.entity),
+       ...idsOf(entities.battery?.entity),
++      ...(entities.battery?.batteries ?? []).flatMap(({ entity }) => idsOf(entity)),
+       ...[
+         entities.solar?.entity,
+         entities.home?.entity,
+diff --git a/packages/shared/src/style/battery-bank.ts b/packages/shared/src/style/battery-bank.ts
+new file mode 100644
+index 0000000..e68e04f
+--- /dev/null
++++ b/packages/shared/src/style/battery-bank.ts
+@@ -0,0 +1,114 @@
++import { css } from "lit";
++
++export const batteryBankStyles = css`
++  .card-content:has(.battery-bank) {
++    container-type: inline-size;
++  }
++  .circle-container.battery:has(> .battery-bank) {
++    width: var(--size-circle-entity);
++    height: auto;
++    justify-content: flex-start;
++    padding: 10px 0 4px;
++  }
++  /* Next to a bank of stacked units, the bottom devices stay up by the home their lines run to. */
++  .row:has(.battery-bank) > .circle-container.individual-bottom {
++    justify-content: flex-start;
++  }
++  .row:has(.battery-bank) > .circle-container.individual-right-bottom {
++    padding-top: 10px;
++  }
++  /* As wide as the columns beside it leave free; units that do not fit side by side stack. */
++  .battery-bank {
++    --bank-gap: calc((min(100cqi, 500px) - 80px) / (var(--flow-columns) - 1) - 40px - 6px);
++    box-sizing: border-box;
++    flex-shrink: 0;
++    width: clamp(84px, calc(2 * var(--bank-gap)), 208px);
++    display: flex;
++    flex-wrap: wrap;
++    border: 2px solid var(--circle-battery-color);
++    border-radius: 20px;
++    overflow: hidden;
++  }
++  .battery-unit {
++    --battery-unit-color: var(--energy-battery-out-color);
++    position: relative;
++    box-sizing: border-box;
++    flex: 1 1 76px;
++    min-width: 0;
++    display: flex;
++    flex-direction: column;
++    align-items: center;
++    gap: 3px;
++    padding: 9px 4px;
++    font-size: 12px;
++    line-height: 14px;
++    cursor: var(--clickable-cursor);
++    /* Hairlines between units, side by side or stacked; the bank clips the outer ones. */
++    box-shadow:
++      1px 0 0 0 var(--divider-color),
++      0 1px 0 0 var(--divider-color);
++  }
++  .battery-unit:focus-visible {
++    outline: 2px solid var(--battery-unit-color);
++    outline-offset: -4px;
++    border-radius: 18px;
++  }
++  .battery-unit > ha-ripple {
++    position: absolute;
++    inset: 0;
++    pointer-events: none;
++  }
++  .battery-unit-charge {
++    display: flex;
++    align-items: center;
++    gap: 6px;
++    font-size: 16px;
++    line-height: 20px;
++    font-weight: 600;
++    white-space: nowrap;
++  }
++  .battery-unit-cell {
++    position: relative;
++    box-sizing: border-box;
++    width: 11px;
++    height: 18px;
++    margin-top: 2px;
++    padding: 1.5px;
++    border: 1.5px solid var(--battery-unit-color);
++    border-radius: 3.5px;
++    display: flex;
++    align-items: flex-end;
++  }
++  .battery-unit-cell::before {
++    content: "";
++    position: absolute;
++    top: -3.5px;
++    left: 2px;
++    right: 2px;
++    height: 2px;
++    border-radius: 1px 1px 0 0;
++    background: var(--battery-unit-color);
++  }
++  .battery-unit-level {
++    width: 100%;
++    height: var(--battery-unit-level);
++    border-radius: 1px;
++    background: var(--battery-unit-color);
++    transition: height 0.4s;
++  }
++  .battery-unit-name {
++    max-width: 100%;
++    overflow: hidden;
++    text-overflow: ellipsis;
++    white-space: nowrap;
++    font-size: 11px;
++    color: var(--secondary-text-color);
++  }
++  .battery-unit > .battery-in,
++  .battery-unit > .battery-out {
++    white-space: nowrap;
++  }
++  .battery-unit > .none {
++    color: var(--secondary-text-color);
++  }
++`;
+diff --git a/packages/shared/src/style/index.ts b/packages/shared/src/style/index.ts
+index 2f4ed40..ea536fc 100644
+--- a/packages/shared/src/style/index.ts
++++ b/packages/shared/src/style/index.ts
+@@ -1,4 +1,6 @@
+ import { css } from "lit";
++import { batteryBankStyles } from "./battery-bank";
++import { modernStyles } from "./modern";
+ 
+ export { convertColorListToHex } from "./convert-color";
+ 
+@@ -583,4 +585,7 @@ export const styles = css`
+   .pointer-events-none {
+     pointer-events: none;
+   }
++
++  ${batteryBankStyles}
++  ${modernStyles}
+ `;
+diff --git a/packages/shared/src/style/modern.ts b/packages/shared/src/style/modern.ts
+new file mode 100644
+index 0000000..c65bee6
+--- /dev/null
++++ b/packages/shared/src/style/modern.ts
+@@ -0,0 +1,124 @@
++import { css } from "lit";
++
++/** The `modern` design: tinted, borderless nodes, wider spacing and soft flow lines. */
++export const modernStyles = css`
++  /* A node's own color option is set inline on the host, so it wins over these. */
++  :host([data-design="modern"]) {
++    --energy-solar-color: #ffb21a;
++    --energy-grid-consumption-color: #3d8bff;
++    --energy-grid-return-color: #7a5cff;
++    --energy-battery-out-color: #1fb866;
++    --energy-battery-in-color: #12a5b8;
++    --modern-surface: var(--ha-card-background, var(--card-background-color, #fff));
++  }
++
++  .modern .card-content,
++  .modern .row {
++    max-width: 500px;
++  }
++  .modern .circle-container {
++    width: 80px;
++  }
++
++  .modern .circle-container.grid {
++    --node-color: var(--circle-grid-color);
++  }
++  .modern .circle-container.solar {
++    --node-color: var(--energy-solar-color);
++  }
++  .modern .circle-container.battery {
++    --node-color: var(--circle-battery-color);
++  }
++  .modern .circle-container.low-carbon {
++    --node-color: var(--non-fossil-color);
++  }
++  .modern .circle-container.auxiliary {
++    --node-color: var(--circle-auxiliary-color, var(--auxiliary-color));
++  }
++  .modern .circle-container.individual-top {
++    --node-color: var(--circle-individual-left-top-color, var(--individual-left-top-color));
++  }
++  .modern .circle-container.individual-bottom {
++    --node-color: var(--circle-individual-left-bottom-color, var(--individual-left-bottom-color));
++  }
++  .modern .circle-container.individual-right-top {
++    --node-color: var(--circle-individual-right-top-color, var(--individual-right-top-color));
++  }
++  .modern .circle-container.individual-right-bottom {
++    --node-color: var(--circle-individual-right-bottom-color, var(--individual-right-bottom-color));
++  }
++  .modern .circle-container.home {
++    --node-color: var(--secondary-text-color);
++  }
++
++  .modern .circle,
++  .modern .battery-bank {
++    border-color: transparent;
++    background: color-mix(in srgb, var(--node-color) 14%, var(--modern-surface));
++  }
++  .modern .circle {
++    font-size: 13px;
++    line-height: 15px;
++    font-weight: 600;
++    font-variant-numeric: tabular-nums;
++    letter-spacing: -0.01em;
++  }
++  /* Two values under the icon have to fit where the circle narrows. */
++  .modern .grid .circle,
++  .modern .battery .circle {
++    font-size: 12px;
++    line-height: 13px;
++    gap: 1px;
++    padding-bottom: 8px;
++  }
++  .modern .grid .circle ha-icon:not(.small),
++  .modern .battery .circle ha-icon:not(.small) {
++    --mdc-icon-size: 20px;
++  }
++  .modern .circle ha-icon.small {
++    --mdc-icon-size: 10px;
++  }
++  .modern .home .circle {
++    font-size: 15px;
++    background: color-mix(in srgb, var(--node-color) 7%, var(--modern-surface));
++  }
++  .modern .home .circle svg {
++    background: none;
++  }
++  .modern .battery-bank {
++    border-width: 0;
++    border-radius: 22px;
++  }
++  .modern .battery-unit {
++    font-weight: 600;
++    font-variant-numeric: tabular-nums;
++    box-shadow:
++      1px 0 0 0 color-mix(in srgb, var(--node-color) 22%, transparent),
++      0 1px 0 0 color-mix(in srgb, var(--node-color) 22%, transparent);
++  }
++  .modern .battery-unit-charge {
++    font-size: 17px;
++    font-weight: 700;
++    letter-spacing: -0.02em;
++  }
++  .modern .battery-unit-name {
++    font-weight: 500;
++  }
++
++  .modern .label {
++    max-width: 112px;
++    flex-shrink: 0;
++    font-weight: 500;
++  }
++
++  .modern path {
++    stroke-width: 2;
++    stroke-linecap: round;
++  }
++  .modern path:not(.transparency) {
++    opacity: 0.45;
++  }
++  .modern path.transparency {
++    opacity: calc((100 - var(--transparency)) / 100 * 0.45);
++  }
++`;
+diff --git a/packages/shared/src/types/config.ts b/packages/shared/src/types/config.ts
+index f12d684..3bdb6f8 100644
+--- a/packages/shared/src/types/config.ts
++++ b/packages/shared/src/types/config.ts
+@@ -2,7 +2,9 @@ import {
+   type ActionConfigSet,
+   type BaseConfigEntity,
+   type ColorValue,
++  type ComboEntity,
+   type DirectionalColors,
++  type EntityName,
+   type GridPowerOutage,
+   type IndividualDeviceType,
+   type LovelaceCardConfig,
+@@ -74,6 +76,8 @@ interface mainConfigOptions {
+   sort_individual_devices?: boolean;
+   allow_layout_break?: boolean;
+   topology?: Topology;
++  /** Look of the energy flow card; `modern` unless set. */
++  design?: Design;
+   /* LEGACY - JUST TO AVOID ERRORS */
+   w_threshold?: number;
+   w_decimals?: number;
+@@ -102,7 +106,23 @@ export interface EnergyFlowCardPlusConfig extends LovelaceCardConfig, mainConfig
+ 
+ export type IndividualField = IndividualDeviceType[];
+ 
+-interface Battery extends BaseConfigEntity {
++export const DESIGNS = ["modern", "classic"] as const;
++export type Design = (typeof DESIGNS)[number];
++
++/** One battery of an installation with several. */
++export interface BatteryUnit extends ActionConfigSet {
++  /** Energy meters: `consumption` is what it discharged, `production` what it was charged with. */
++  entity: ComboEntity;
++  state_of_charge?: string;
++  name?: EntityName;
++  color?: ColorValue;
++}
++
++interface Battery extends Omit<BaseConfigEntity, "entity"> {
++  /** Left out with `batteries`, it is their sum. */
++  entity?: string | ComboEntity;
++  /** Shows each battery on its own instead of one circle for all of them. */
++  batteries?: BatteryUnit[];
+   state_of_charge?: string;
+   state_of_charge_unit?: string;
+   state_of_charge_unit_white_space?: boolean;
+diff --git a/packages/shared/src/types/type.ts b/packages/shared/src/types/type.ts
+index 176234d..ee9c1f6 100644
+--- a/packages/shared/src/types/type.ts
++++ b/packages/shared/src/types/type.ts
+@@ -231,6 +231,20 @@ export type BatteryObject = ActionConfigSet & {
+     icon_type?: string | boolean;
+     circle_type?: CircleColorType;
+   };
++  /** The batteries this node adds up; empty when it is shown as a single one. */
++  units: BatteryUnitObject[];
++};
++
++/** One battery of an installation with several; `state` and `display` are its own energy. */
++export type BatteryUnitObject = ActionConfigSet & {
++  entity: ComboEntity;
++  state_of_charge?: string;
++  name: string;
++  color?: ColorValue;
++  /** In percent, null while unavailable. */
++  stateOfCharge: NodeState;
++  state: { toBattery: NodeState; fromBattery: NodeState };
++  display: { toBattery: string; fromBattery: string; stateOfCharge: string };
+ };
+ 
+ export type HomeObject = ActionConfigSet & {
+diff --git a/packages/shared/src/utils/energy-dashboard-entities.ts b/packages/shared/src/utils/energy-dashboard-entities.ts
+index e1d0f97..553d9ad 100644
+--- a/packages/shared/src/utils/energy-dashboard-entities.ts
++++ b/packages/shared/src/utils/energy-dashboard-entities.ts
+@@ -1,4 +1,4 @@
+-import { type ComboEntity, type ConfigEntities } from "../types";
++import { type BatteryUnit, type ComboEntity, type ConfigEntities } from "../types";
+ import { type HomeAssistant } from "custom-card-helpers";
+ 
+ export type UnitFamily = "power" | "energy";
+@@ -13,6 +13,7 @@ type EnergySource = {
+   stat_energy_to?: string | null;
+   stat_rate?: string;
+   stat_soc?: string;
++  name?: string | null;
+ };
+ 
+ export type EnergyPreferences = {
+@@ -88,6 +89,29 @@ export const energyDashboardDevices = (
+     }
+   );
+ 
++/** Each battery on its own, when the dashboard has several and the card reads energy. */
++const batteryUnits = (
++  hass: HomeAssistant,
++  sources: EnergySource[],
++  family: UnitFamily
++): BatteryUnit[] => {
++  if (family === "power" || sources.length < 2) {
++    return [];
++  }
++  const units = sources.flatMap((source) => {
++    const entity = flowOf(hass, [source], family);
++    const [stateOfCharge] = existing(hass, [source.stat_soc]);
++    return typeof entity === "object"
++      ? {
++          entity,
++          ...(stateOfCharge && { state_of_charge: stateOfCharge }),
++          ...(source.name && { name: source.name }),
++        }
++      : [];
++  });
++  return units.length === sources.length ? units : [];
++};
++
+ /** Grid, solar, battery and up to four devices as the user set them up in the energy dashboard. */
+ export const energyDashboardEntities = (
+   hass: HomeAssistant,
+@@ -99,6 +123,7 @@ export const energyDashboardEntities = (
+   const grid = flowOf(hass, sources("grid"), family);
+   const solar = flowOf(hass, sources("solar"), family);
+   const battery = flowOf(hass, sources("battery"), family);
++  const units = batteryUnits(hass, sources("battery"), family);
+   const [stateOfCharge] = existing(
+     hass,
+     sources("battery").map((source) => source.stat_soc)
+@@ -107,11 +132,13 @@ export const energyDashboardEntities = (
+   return {
+     ...(grid && { grid: { entity: grid } }),
+     ...(typeof solar === "string" && { solar: { entity: solar } }),
+-    ...(battery && {
+-      battery: stateOfCharge
+-        ? { entity: battery, state_of_charge: stateOfCharge }
+-        : { entity: battery },
+-    }),
++    ...(units.length > 0 && { battery: { batteries: units } }),
++    ...(battery &&
++      units.length === 0 && {
++        battery: stateOfCharge
++          ? { entity: battery, state_of_charge: stateOfCharge }
++          : { entity: battery },
++      }),
+     ...(individual.length > 0 && { individual }),
+   };
+ };
+diff --git a/packages/shared/src/utils/entities-by-name.ts b/packages/shared/src/utils/entities-by-name.ts
+index 35bf8c4..67e663e 100644
+--- a/packages/shared/src/utils/entities-by-name.ts
++++ b/packages/shared/src/utils/entities-by-name.ts
+@@ -55,7 +55,7 @@ export const withEntitiesByName = (
+     }
+   }
+   const battery = entities.battery;
+-  if (battery && !battery.state_of_charge) {
++  if (battery && !battery.batteries && !battery.state_of_charge) {
+     const levels = sensorsOf(hass, "battery");
+     const stateOfCharge =
+       levels.find(({ words }) => words.includes("soc")) ??
+diff --git a/packages/shared/src/utils/flow-card-config.ts b/packages/shared/src/utils/flow-card-config.ts
+index c2d10bd..14abc68 100644
+--- a/packages/shared/src/utils/flow-card-config.ts
++++ b/packages/shared/src/utils/flow-card-config.ts
+@@ -1,4 +1,8 @@
+-import { type FlowCardPlusConfig } from "@flixlix-cards/shared/types";
++import {
++  type ComboEntity,
++  type ConfigEntities,
++  type FlowCardPlusConfig,
++} from "@flixlix-cards/shared/types";
+ import { defaultValues } from "./get-default-config";
+ import { coerceNumber } from "./utils";
+ 
+@@ -18,6 +22,45 @@ export const assertRenderableFlowCardConfig = (config: FlowCardPlusConfig): void
+   }
+ };
+ 
++/** The `|` sum of the batteries' meters as the battery node's own entity, unless it has one. */
++export const withBatterySum = (entities: ConfigEntities): ConfigEntities => {
++  const battery = entities?.battery;
++  const units = battery?.batteries;
++  if (!battery || !units?.length) {
++    return entities;
++  }
++  for (const [index, unit] of units.entries()) {
++    if (!unit?.entity?.consumption || !unit.entity.production) {
++      throw new Error(
++        `entities.battery.batteries[${index}] needs entity.consumption (discharged energy) and entity.production (charged energy)`
++      );
++    }
++  }
++  const sum = (direction: keyof ComboEntity) =>
++    units.map(({ entity }) => entity[direction]).join(" | ");
++  return {
++    ...entities,
++    battery: {
++      ...battery,
++      entity: battery.entity ?? {
++        consumption: sum("consumption"),
++        production: sum("production"),
++      },
++    },
++  };
++};
++
++/** Colours the modern design turns on; an option set in the config wins. */
++export const withModernColors = (entities: ConfigEntities): ConfigEntities => {
++  const { grid, solar, battery } = entities;
++  return {
++    ...entities,
++    ...(grid && { grid: { color_icon: "color_dynamically", ...grid } }),
++    ...(solar && { solar: { color_icon: true, ...solar } }),
++    ...(battery && { battery: { color_icon: "color_dynamically", ...battery } }),
++  };
++};
++
+ export const displayZeroLinesWithDefaults = (
+   lines: FlowCardPlusConfig["display_zero_lines"]
+ ): NonNullable<FlowCardPlusConfig["display_zero_lines"]> => ({
+diff --git a/packages/shared/src/utils/get-default-config.test.ts b/packages/shared/src/utils/get-default-config.test.ts
+index b7213af..15addfe 100644
+--- a/packages/shared/src/utils/get-default-config.test.ts
++++ b/packages/shared/src/utils/get-default-config.test.ts
+@@ -237,3 +237,36 @@ describe("getDefaultConfig without an energy dashboard", () => {
+     expect(entities.grid?.entity).toBe("sensor.grid_power");
+   });
+ });
++
++const dashboardBattery = (id: string) => ({
++  type: "battery",
++  name: id,
++  stat_energy_from: `sensor.${id}_out`,
++  stat_energy_to: `sensor.${id}_in`,
++  stat_soc: `sensor.${id}_soc`,
++});
++
++test("an energy card lists each battery of the energy dashboard", async () => {
++  const states = statesOf(
++    ...["a", "b"].flatMap((id) => [
++      energy(`sensor.${id}_out`),
++      energy(`sensor.${id}_in`),
++      percent(`sensor.${id}_soc`),
++    ])
++  );
++  const hass = fakeHass({
++    states,
++    callWS: withEnergyDashboard({
++      energy_sources: [dashboardBattery("a"), dashboardBattery("b")],
++      device_consumption: [],
++    }),
++  });
++  const { entities } = await getDefaultConfig(hass, "energy");
++  expect(entities.battery).toEqual({
++    batteries: ["a", "b"].map((id) => ({
++      entity: { consumption: `sensor.${id}_out`, production: `sensor.${id}_in` },
++      state_of_charge: `sensor.${id}_soc`,
++      name: id,
++    })),
++  });
++});

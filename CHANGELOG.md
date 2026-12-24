@@ -1,5 +1,11 @@
 # energy-flow-card-plus
 
+## 0.5.2-fork.1
+
+- **New:** `entities.battery.batteries` shows each battery with its own state of charge, charged and discharged energy. Their sum feeds the flows.
+- **New:** `design: modern`, the default, with tinted nodes and softer lines in light and dark themes. `design: classic` restores the original look.
+- **New:** A card added from the card picker lists each battery of the energy dashboard.
+
 ## 0.5.2
 
 ### Patch Changes
