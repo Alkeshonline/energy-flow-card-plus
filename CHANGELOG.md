@@ -1,5 +1,9 @@
 # energy-flow-card-plus
 
+## 0.5.2-fork.2
+
+- **New:** `mode: power` shows live power from sensors in W instead of energy over the period. Each battery then shows the direction it currently runs in.
+
 ## 0.5.2-fork.1
 
 - **New:** `entities.battery.batteries` shows each battery with its own state of charge, charged and discharged energy. Their sum feeds the flows.

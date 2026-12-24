@@ -1,5 +1,5 @@
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/package.json b/packages/flixlix-cards/energy-flow-card-plus/package.json
-index 43274a0..6ec3b63 100644
+index 43274a0..994f942 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/package.json
 +++ b/packages/flixlix-cards/energy-flow-card-plus/package.json
 @@ -1,7 +1,7 @@
@@ -7,15 +7,15 @@ index 43274a0..6ec3b63 100644
    "name": "energy-flow-card-plus",
    "private": true,
 -  "version": "0.5.2",
-+  "version": "0.5.2-fork.1",
++  "version": "0.5.2-fork.2",
    "type": "module",
    "description": "A power flow card for Home Assistant",
    "keywords": [
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
-index b4eb622..78c67a4 100644
+index b4eb622..81a06fc 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
 +++ b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
-@@ -274,3 +274,84 @@ describe("dot speed", () => {
+@@ -274,3 +274,129 @@ describe("dot speed", () => {
      expect(short.seconds / long.seconds).toBeCloseTo(Math.sqrt(short.pixels / long.pixels), 1);
    });
  });
@@ -100,11 +100,64 @@ index b4eb622..78c67a4 100644
 +    ).toThrow("batteries[0]");
 +  });
 +});
++
++const unitTexts = (root: ShadowRoot) =>
++  [...root.querySelectorAll(".battery-unit")].map((unit) =>
++    unit.textContent?.replace(/\s+/g, " ").trim()
++  );
++
++describe("live power (mode: power)", () => {
++  const live = {
++    type: "custom:energy-flow-card-plus",
++    mode: "power",
++    entities: {
++      grid: { entity: "sensor.grid" },
++      solar: { entity: "sensor.solar" },
++      battery: {
++        display_zero_tolerance: 10,
++        batteries: [batteryUnit("a"), batteryUnit("b")],
++      },
++    },
++  };
++  test("follows the sensors without a period, one direction per battery", async () => {
++    const states = {
++      "sensor.grid": "1500",
++      "sensor.solar": "400",
++      "sensor.a_in": "900",
++      "sensor.a_out": "0",
++      "sensor.a_soc": sensor("20", { unit: "%" }),
++      "sensor.b_in": "0",
++      "sensor.b_out": "3",
++      "sensor.b_soc": sensor("64", { unit: "%" }),
++    };
++    const card = await mountCard(EnergyFlowCardPlus, live, fakeHass({ states }));
++    expect(unitTexts(card.root)).toEqual(["20 % Battery A 900 W", "64 % Battery B 0 W"]);
++    expect(card.text("span.home")).toBe("1 kW");
++    expect(card.root.querySelector(".battery-unit .battery-in")).not.toBeNull();
++
++    await card.setHass(
++      fakeHass({
++        states: { ...states, "sensor.a_in": "0", "sensor.a_out": "600", "sensor.grid": "-200" },
++      })
++    );
++    expect(unitTexts(card.root)[0]).toBe("20 % Battery A 600 W");
++    expect(card.root.querySelector(".battery-unit .battery-in")).toBeNull();
++    expect(card.text("span.home")).toBe("803 W");
++  });
++});
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
-index 322bb20..c1020ef 100644
+index 322bb20..6f06b0c 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
 +++ b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
-@@ -22,6 +22,8 @@ import {
+@@ -3,6 +3,7 @@ import {
+   computeCardState,
+   type CardState,
+   energyReadings,
++  powerReadings,
+   visibilityConditions,
+   watchedEntities,
+ } from "@flixlix-cards/shared/card-state";
+@@ -22,6 +23,8 @@ import {
    assertRenderableFlowCardConfig,
    clickableEntitiesWithDefault,
    displayZeroLinesWithDefaults,
@@ -113,9 +166,37 @@ index 322bb20..c1020ef 100644
  } from "@flixlix-cards/shared/utils/flow-card-config";
  import { EntityActions } from "@flixlix-cards/shared/utils/entity-actions";
  import { defaultValues, getDefaultConfig } from "@flixlix-cards/shared/utils/get-default-config";
-@@ -79,9 +81,14 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -53,12 +56,16 @@ export class EnergyFlowCardPlus extends LitElement {
+   @state() private _config!: EnergyFlowCardPlusConfig;
+   private readonly _width = new WidthController(this, "#energy-flow-card-plus");
+   @state() private _pageHidden = isPageHidden();
+-  private readonly _energy = new EnergyPeriodController(this, () => ({
+-    hass: this.hass,
+-    collectionKey: this._config?.collection_key,
+-    statisticIds: energyStatisticIds(this._config?.entities),
+-    fossil: this._fossilSource(),
+-  }));
++  private readonly _energy = new EnergyPeriodController(this, () =>
++    this._live
++      ? null
++      : {
++          hass: this.hass,
++          collectionKey: this._config?.collection_key,
++          statisticIds: energyStatisticIds(this._config?.entities),
++          fossil: this._fossilSource(),
++        }
++  );
+   private _cardState?: CardState;
+   private _appliedCardState?: CardState;
+   private readonly _actions = new EntityActions(this, () => ({
+@@ -78,10 +85,19 @@ export class EnergyFlowCardPlus extends LitElement {
+     this._pageHidden = isPageHidden();
    };
  
++  private get _live(): boolean {
++    return this._config?.mode === "power";
++  }
++
    setConfig(config: EnergyFlowCardPlusConfig): void {
 -    assertRenderableFlowCardConfig(config);
 +    const design = config.design ?? "modern";
@@ -129,11 +210,13 @@ index 322bb20..c1020ef 100644
        min_flow_rate: coerceNumber(config.min_flow_rate, defaultValues.minFlowRate),
        max_flow_rate: coerceNumber(config.max_flow_rate, defaultValues.maxFlowRate),
        base_decimals: coerceNumber(config.base_decimals, defaultValues.baseDecimals),
-@@ -91,7 +98,10 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -90,8 +106,11 @@ export class EnergyFlowCardPlus extends LitElement {
+       mega_threshold: coerceNumber(config.mega_threshold, defaultValues.megaThreshold),
        max_expected_power: coerceNumber(config.max_expected_power, defaultValues.maxExpectedPower),
        min_expected_power: coerceNumber(config.min_expected_power, defaultValues.minExpectedPower),
-       flow_rate_model: "relative",
+-      flow_rate_model: "relative",
 -      display_zero_lines: displayZeroLinesWithDefaults(config.display_zero_lines),
++      flow_rate_model: config.mode === "power" ? config.flow_rate_model : "relative",
 +      display_zero_lines: displayZeroLinesWithDefaults(
 +        config.display_zero_lines ??
 +          (design === "modern" ? { mode: "transparency", transparency: 70 } : undefined)
@@ -141,30 +224,74 @@ index 322bb20..c1020ef 100644
        clickable_entities: clickableEntitiesWithDefault(config.clickable_entities),
      };
    }
+@@ -152,12 +171,14 @@ export class EnergyFlowCardPlus extends LitElement {
+     this._cardState = computeCardState({
+       config: this._config,
+       hass: this.hass,
+-      readings: energyReadings(
+-        this.hass,
+-        this._config,
+-        this._energy.growthMap,
+-        this._energy.fossilConsumption
+-      ),
++      readings: this._live
++        ? powerReadings(this.hass, this._config)
++        : energyReadings(
++            this.hass,
++            this._config,
++            this._energy.growthMap,
++            this._energy.fossilConsumption
++          ),
+       templates: this._templates.templates(this._config),
+       conditionContext: this._conditions.context,
+       width: this._width.width,
+@@ -170,7 +191,7 @@ export class EnergyFlowCardPlus extends LitElement {
+     if (!this._config || !this.hass) {
+       return nothing;
+     }
+-    if (!this._energy.window || cardState?.status !== "ready") {
++    if ((!this._live && !this._energy.window) || cardState?.status !== "ready") {
+       return html`<ha-card .header=${this._config.title}>
+         <div class="card-content">
+           ${
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts b/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts
-index 24c5e5c..6c6ed6f 100644
+index 24c5e5c..f3a3607 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts
 +++ b/packages/flixlix-cards/energy-flow-card-plus/src/ui-editor/schema/_schema-all.ts
 @@ -1,6 +1,6 @@
  import localize from "@flixlix-cards/shared/i18n";
  import { displayZeroLinesSchema } from "@flixlix-cards/shared/ui-editor/schema/display-zero-lines";
 -import { FLOW_RATE_MODELS, TOPOLOGIES } from "@flixlix-cards/shared/types";
-+import { DESIGNS, FLOW_RATE_MODELS, TOPOLOGIES } from "@flixlix-cards/shared/types";
++import { CARD_MODES, DESIGNS, FLOW_RATE_MODELS, TOPOLOGIES } from "@flixlix-cards/shared/types";
  import memoizeOne from "memoize-one";
  import {
    any,
-@@ -84,6 +84,7 @@ export const cardConfigStruct = assign(
+@@ -84,6 +84,8 @@ export const cardConfigStruct = assign(
      sort_individual_devices: optional(boolean()),
      allow_layout_break: optional(boolean()),
      topology: optional(enums([...TOPOLOGIES])),
++    mode: optional(enums([...CARD_MODES])),
 +    design: optional(enums([...DESIGNS])),
  
      /* LEGACY - JUST TO AVOID ERRORS */
      wh_threshold: optional(number()),
-@@ -100,6 +101,19 @@ export const generalConfigSchema = [
+@@ -100,6 +102,32 @@ export const generalConfigSchema = [
      label: "Title",
      selector: { text: {} },
    },
++  {
++    name: "mode",
++    label: "Values",
++    selector: {
++      select: {
++        mode: "dropdown",
++        options: [
++          { value: "energy", label: "Energy over the period (kWh)" },
++          { value: "power", label: "Live power (W)" },
++        ],
++      },
++    },
++  },
 +  {
 +    name: "design",
 +    label: "Design",
@@ -182,7 +309,7 @@ index 24c5e5c..6c6ed6f 100644
  
  const advancedFieldsGrid = () => ({
 diff --git a/packages/shared/src/card-state/nodes.ts b/packages/shared/src/card-state/nodes.ts
-index 456a968..ce270b2 100644
+index 456a968..2f2eefc 100644
 --- a/packages/shared/src/card-state/nodes.ts
 +++ b/packages/shared/src/card-state/nodes.ts
 @@ -5,6 +5,7 @@ import {
@@ -193,7 +320,15 @@ index 456a968..ce270b2 100644
    type ConfigEntities,
    type GridObject,
    type HomeObject,
-@@ -87,7 +88,11 @@ const nodeActions = (entity: ActionConfigSet | undefined): ActionConfigSet => ({
+@@ -23,6 +24,7 @@ import { isNumberValue } from "@flixlix-cards/shared/utils/utils";
+ import { type HomeAssistant } from "custom-card-helpers";
+ import { html } from "lit";
+ import { type Formatter } from "./format";
++import { adjustZeroTolerance } from "./tolerance";
+ import { type Normalized } from "./normalize";
+ import { type NodeFlows } from "./solve";
+ import { type CardStateInput, type ReadyReadings } from "./types";
+@@ -87,7 +89,11 @@ const nodeActions = (entity: ActionConfigSet | undefined): ActionConfigSet => ({
  });
  
  /** A node's own `unit_of_measurement`, `unit_white_space` and `decimals`. */
@@ -206,11 +341,24 @@ index 456a968..ce270b2 100644
    unit: entity?.unit_of_measurement,
    unitWhiteSpace: entity?.unit_white_space,
    decimals: entity?.decimals,
-@@ -245,7 +250,39 @@ const stateOfChargeFormat = (battery: ConfigEntities["battery"]) => ({
+@@ -245,7 +251,54 @@ const stateOfChargeFormat = (battery: ConfigEntities["battery"]) => ({
    decimals: battery?.state_of_charge_decimals ?? 0,
  });
  
 -export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObject => {
++/** Live power runs one way at a time; meters keep both directions. */
++const unitFlows = (
++  { into, outOf }: { into: number | null; outOf: number | null },
++  family: ReadyReadings["family"],
++  tolerance: number | undefined
++) => {
++  if (family === "energy" || into === null || outOf === null) {
++    return { toBattery: into, fromBattery: outOf };
++  }
++  const net = adjustZeroTolerance(outOf - into, tolerance);
++  return { toBattery: Math.max(-net, 0), fromBattery: Math.max(net, 0) };
++};
++
 +const batteryUnits = ({ input, readings, format }: NodeContext): BatteryUnitObject[] => {
 +  const { hass } = input;
 +  const battery = input.config.entities.battery;
@@ -221,6 +369,7 @@ index 456a968..ce270b2 100644
 +    if (!reading) {
 +      return [];
 +    }
++    const state = unitFlows(reading, readings.family, battery?.display_zero_tolerance);
 +    const soc = unit.state_of_charge ? getEntityState(hass, unit.state_of_charge) : null;
 +    const fallbackName = `${hass.localize("ui.panel.lovelace.cards.energy.energy_distribution.battery")} ${index + 1}`;
 +    return {
@@ -229,10 +378,11 @@ index 456a968..ce270b2 100644
 +      name: computeFieldName(hass, { entity: unit.entity, name: unit.name }, fallbackName),
 +      color: unit.color,
 +      stateOfCharge: soc,
-+      state: { toBattery: reading.into, fromBattery: reading.outOf },
++      live: readings.family === "power",
++      state,
 +      display: {
-+        toBattery: format(reading.into, options),
-+        fromBattery: format(reading.outOf, options),
++        toBattery: format(state.toBattery, options),
++        fromBattery: format(state.fromBattery, options),
 +        stateOfCharge: format(soc, socFormat),
 +      },
 +      tap_action: unit.tap_action,
@@ -247,7 +397,7 @@ index 456a968..ce270b2 100644
    const { totals, flows } = balance;
    const { hass } = input;
    const { entities } = input.config;
-@@ -289,6 +326,7 @@ export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObj
+@@ -289,6 +342,7 @@ export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObj
        icon_type: undefined,
        circle_type: battery?.color_circle,
      },
@@ -262,6 +412,21 @@ index 76a681d..3dd56f8 100644
 @@ -99,6 +99,10 @@ export function energyReadings(
      grid: twoWay(read, entities.grid?.entity),
      solar: { total: read(entities.solar?.entity), secondary: 0 },
+     battery: twoWay(read, entities.battery?.entity),
++    batteryUnits: (entities.battery?.batteries ?? []).map(({ entity }) => ({
++      into: read(entity.production),
++      outOf: read(entity.consumption),
++    })),
+     home: entities.home?.override_state && entities.home.entity ? read(entities.home.entity) : null,
+     generator: generator ? read(generator) : null,
+     individuals: (entities.individual ?? []).map((individual) =>
+diff --git a/packages/shared/src/card-state/readings/power.ts b/packages/shared/src/card-state/readings/power.ts
+index a9331cf..e081bf7 100644
+--- a/packages/shared/src/card-state/readings/power.ts
++++ b/packages/shared/src/card-state/readings/power.ts
+@@ -50,6 +50,10 @@ export function powerReadings(hass: HomeAssistant, config: FlowCardPlusConfig):
+     grid: twoWay(read, entities.grid?.entity),
+     solar: solarReading(hass, config, read),
      battery: twoWay(read, entities.battery?.entity),
 +    batteryUnits: (entities.battery?.batteries ?? []).map(({ entity }) => ({
 +      into: read(entity.production),
@@ -297,10 +462,10 @@ index 9ac3a7b..74826d5 100644
      home,
 diff --git a/packages/shared/src/components/battery-bank.ts b/packages/shared/src/components/battery-bank.ts
 new file mode 100644
-index 0000000..42044a0
+index 0000000..17bc235
 --- /dev/null
 +++ b/packages/shared/src/components/battery-bank.ts
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,98 @@
 +import {
 +  type BatteryUnitObject,
 +  type CardMainContext,
@@ -329,6 +494,15 @@ index 0000000..42044a0
 +    ></ha-icon>
 +    ${state === null ? MISSING : text}
 +  </span>`;
++
++const energyRows = ({ live, state, display }: BatteryUnitObject) => {
++  const charge = energyRow("in", state.toBattery, display.toBattery);
++  const discharge = energyRow("out", state.fromBattery, display.fromBattery);
++  if (!live) {
++    return html`${charge}${discharge}`;
++  }
++  return state.toBattery ? charge : discharge;
++};
 +
 +const batteryUnit = (
 +  main: CardMainContext,
@@ -374,8 +548,7 @@ index 0000000..42044a0
 +        : nothing
 +    }
 +    <span class="battery-unit-name">${unit.name}</span>
-+    ${energyRow("in", unit.state.toBattery, unit.display.toBattery)}
-+    ${energyRow("out", unit.state.fromBattery, unit.display.fromBattery)}
++    ${energyRows(unit)}
 +  </div>`;
 +};
 +
@@ -799,7 +972,7 @@ index 0000000..c65bee6
 +  }
 +`;
 diff --git a/packages/shared/src/types/config.ts b/packages/shared/src/types/config.ts
-index f12d684..3bdb6f8 100644
+index f12d684..a4544db 100644
 --- a/packages/shared/src/types/config.ts
 +++ b/packages/shared/src/types/config.ts
 @@ -2,7 +2,9 @@ import {
@@ -821,17 +994,28 @@ index f12d684..3bdb6f8 100644
    /* LEGACY - JUST TO AVOID ERRORS */
    w_threshold?: number;
    w_decimals?: number;
-@@ -102,7 +106,23 @@ export interface EnergyFlowCardPlusConfig extends LovelaceCardConfig, mainConfig
+@@ -96,13 +100,34 @@ export interface PowerFlowCardPlusConfig extends LovelaceCardConfig, mainConfigO
+ export interface EnergyFlowCardPlusConfig extends LovelaceCardConfig, mainConfigOptions {
+   entities: ConfigEntities;
+   collection_key?: string;
++  mode?: CardMode;
+   /** `false` reads each entity's own state instead of its growth over the selected period. */
+   energy_date_selection?: boolean;
+ }
  
  export type IndividualField = IndividualDeviceType[];
  
 -interface Battery extends BaseConfigEntity {
++/** What the energy flow card shows: energy over the period, or live power. */
++export const CARD_MODES = ["energy", "power"] as const;
++export type CardMode = (typeof CARD_MODES)[number];
++
 +export const DESIGNS = ["modern", "classic"] as const;
 +export type Design = (typeof DESIGNS)[number];
 +
 +/** One battery of an installation with several. */
 +export interface BatteryUnit extends ActionConfigSet {
-+  /** Energy meters: `consumption` is what it discharged, `production` what it was charged with. */
++  /** `consumption` is what it discharges, `production` what it is charged with; meters or power. */
 +  entity: ComboEntity;
 +  state_of_charge?: string;
 +  name?: EntityName;
@@ -847,10 +1031,10 @@ index f12d684..3bdb6f8 100644
    state_of_charge_unit?: string;
    state_of_charge_unit_white_space?: boolean;
 diff --git a/packages/shared/src/types/type.ts b/packages/shared/src/types/type.ts
-index 176234d..ee9c1f6 100644
+index 176234d..47cd449 100644
 --- a/packages/shared/src/types/type.ts
 +++ b/packages/shared/src/types/type.ts
-@@ -231,6 +231,20 @@ export type BatteryObject = ActionConfigSet & {
+@@ -231,6 +231,22 @@ export type BatteryObject = ActionConfigSet & {
      icon_type?: string | boolean;
      circle_type?: CircleColorType;
    };
@@ -866,6 +1050,8 @@ index 176234d..ee9c1f6 100644
 +  color?: ColorValue;
 +  /** In percent, null while unavailable. */
 +  stateOfCharge: NodeState;
++  /** Shows the direction that is active instead of both. */
++  live: boolean;
 +  state: { toBattery: NodeState; fromBattery: NodeState };
 +  display: { toBattery: string; fromBattery: string; stateOfCharge: string };
  };
