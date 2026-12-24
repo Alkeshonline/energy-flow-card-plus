@@ -1,5 +1,44 @@
 # Energy Flow Card Plus
 
+## Ce fork : design moderne et plusieurs batteries
+
+Basé sur la version 0.5.2 de [flixlix/energy-flow-card-plus](https://github.com/flixlix/energy-flow-card-plus). Toutes les options d'origine restent valables ; deux s'ajoutent.
+
+| Option                       | Type                    | Défaut   | Description                                                                                                        |
+| ---------------------------- | ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
+| `design`                     | `modern` ou `classic`   | `modern` | `classic` rend l'apparence d'origine.                                                                              |
+| `entities.battery.batteries` | liste (voir ci-dessous) |          | Affiche chaque batterie séparément. Leur somme alimente les flux, `entities.battery.entity` devient donc inutile. |
+
+Chaque batterie accepte `entity.consumption` (compteur de décharge, requis), `entity.production` (compteur de charge, requis), `state_of_charge`, `name`, `color`, `tap_action`, `hold_action` et `double_tap_action`. La liste se modifie en YAML ; l'éditeur visuel la conserve sans la proposer.
+
+```yaml
+type: custom:energy-flow-card-plus
+entities:
+  grid:
+    entity:
+      consumption: sensor.grid_import
+      production: sensor.grid_export
+  solar:
+    entity: sensor.solar_energy
+  battery:
+    batteries:
+      - name: Batterie 1
+        entity:
+          consumption: sensor.battery_1_discharged
+          production: sensor.battery_1_charged
+        state_of_charge: sensor.battery_1_soc
+      - name: Batterie 2
+        color: "#b45cf0"
+        entity:
+          consumption: sensor.battery_2_discharged
+          production: sensor.battery_2_charged
+        state_of_charge: sensor.battery_2_soc
+```
+
+`energy-flow-card-plus.js` est généré : les sources sont celles de [flixlix/flixlix-cards](https://github.com/flixlix/flixlix-cards) avec le patch de [`patches/`](patches), et `scripts/build.sh` le reconstruit.
+
+---
+
 [![ko-fi support](https://img.shields.io/badge/support-me-ff5e5b?style=flat-square&logo=ko-fi)](https://ko-fi.com/flixlix)
 [![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=flat-square)](https://github.com/hacs/integration)
 ![GitHub total downloads](https://img.shields.io/github/downloads/flixlix/energy-flow-card-plus/total?style=flat-square)
