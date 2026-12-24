@@ -2,14 +2,15 @@
 
 ## Ce fork : design moderne et plusieurs batteries
 
-Basé sur la version 0.5.2 de [flixlix/energy-flow-card-plus](https://github.com/flixlix/energy-flow-card-plus). Toutes les options d'origine restent valables ; deux s'ajoutent.
+Basé sur la version 0.5.2 de [flixlix/energy-flow-card-plus](https://github.com/flixlix/energy-flow-card-plus). Toutes les options d'origine restent valables ; trois s'ajoutent.
 
-| Option                       | Type                    | Défaut   | Description                                                                                                        |
-| ---------------------------- | ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `design`                     | `modern` ou `classic`   | `modern` | `classic` rend l'apparence d'origine.                                                                              |
+| Option                       | Type                    | Défaut   | Description                                                                                                       |
+| ---------------------------- | ----------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `mode`                       | `energy` ou `power`     | `energy` | `energy` : kWh sur la période du tableau Énergie. `power` : puissances instantanées, avec des capteurs en W.      |
+| `design`                     | `modern` ou `classic`   | `modern` | `classic` rend l'apparence d'origine.                                                                             |
 | `entities.battery.batteries` | liste (voir ci-dessous) |          | Affiche chaque batterie séparément. Leur somme alimente les flux, `entities.battery.entity` devient donc inutile. |
 
-Chaque batterie accepte `entity.consumption` (compteur de décharge, requis), `entity.production` (compteur de charge, requis), `state_of_charge`, `name`, `color`, `tap_action`, `hold_action` et `double_tap_action`. La liste se modifie en YAML ; l'éditeur visuel la conserve sans la proposer.
+Chaque batterie accepte `entity.consumption` (décharge, requis), `entity.production` (charge, requis), `state_of_charge`, `name`, `color`, `tap_action`, `hold_action` et `double_tap_action`. La liste se modifie en YAML ; l'éditeur visuel la conserve sans la proposer.
 
 ```yaml
 type: custom:energy-flow-card-plus
@@ -33,6 +34,28 @@ entities:
           consumption: sensor.battery_2_discharged
           production: sensor.battery_2_charged
         state_of_charge: sensor.battery_2_soc
+```
+
+### Puissances instantanées
+
+Avec `mode: power`, les capteurs sont des puissances et la carte ne dépend plus d'une période. Chaque batterie affiche une seule ligne, dans le sens du moment. `battery.display_zero_tolerance` ramène à 0 W les quelques watts qu'une batterie mesure au repos.
+
+```yaml
+type: custom:energy-flow-card-plus
+mode: power
+entities:
+  grid:
+    entity: sensor.grid_power # positif : soutirage, négatif : injection
+  solar:
+    entity: sensor.solar_power
+  battery:
+    display_zero_tolerance: 25
+    batteries:
+      - name: Batterie 1
+        entity:
+          consumption: sensor.battery_1_output_power
+          production: sensor.battery_1_input_power
+        state_of_charge: sensor.battery_1_soc
 ```
 
 `energy-flow-card-plus.js` est généré : les sources sont celles de [flixlix/flixlix-cards](https://github.com/flixlix/flixlix-cards) avec le patch de [`patches/`](patches), et `scripts/build.sh` le reconstruit.
