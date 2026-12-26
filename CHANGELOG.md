@@ -1,5 +1,9 @@
 # energy-flow-card-plus
 
+## 0.5.2-fork.3
+
+- **New:** With `mode: power`, `energy_entity` on the grid, solar, each battery and each device shows today's energy under its live power. A device that used at least `energy_zero_tolerance` Wh today stays on the card after it stopped.
+
 ## 0.5.2-fork.2
 
 - **New:** `mode: power` shows live power from sensors in W instead of energy over the period. Each battery then shows the direction it currently runs in.
