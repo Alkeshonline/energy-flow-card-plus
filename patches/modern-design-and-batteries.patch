@@ -1,5 +1,5 @@
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/package.json b/packages/flixlix-cards/energy-flow-card-plus/package.json
-index 43274a0..994f942 100644
+index 43274a0..41c6669 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/package.json
 +++ b/packages/flixlix-cards/energy-flow-card-plus/package.json
 @@ -1,7 +1,7 @@
@@ -7,15 +7,15 @@ index 43274a0..994f942 100644
    "name": "energy-flow-card-plus",
    "private": true,
 -  "version": "0.5.2",
-+  "version": "0.5.2-fork.2",
++  "version": "0.5.2-fork.3",
    "type": "module",
    "description": "A power flow card for Home Assistant",
    "keywords": [
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
-index b4eb622..81a06fc 100644
+index b4eb622..79e9e81 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
 +++ b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.browser.test.ts
-@@ -274,3 +274,129 @@ describe("dot speed", () => {
+@@ -274,3 +274,227 @@ describe("dot speed", () => {
      expect(short.seconds / long.seconds).toBeCloseTo(Math.sqrt(short.pixels / long.pixels), 1);
    });
  });
@@ -145,19 +145,126 @@ index b4eb622..81a06fc 100644
 +    expect(card.text("span.home")).toBe("803 W");
 +  });
 +});
++
++const meteredUnit = (id: string) => ({
++  ...batteryUnit(id),
++  energy_entity: { consumption: `sensor.${id}_out_wh`, production: `sensor.${id}_in_wh` },
++});
++
++const dayTexts = (root: ShadowRoot, selector: string) =>
++  [...root.querySelectorAll(`${selector} .day`)].map((total) =>
++    total.textContent?.replace(/\s+/g, " ").trim()
++  );
++
++const statisticsDown = () => Promise.reject(new Error("recorder is starting"));
++
++describe("today's energy under the live power", () => {
++  const combined = {
++    type: "custom:energy-flow-card-plus",
++    mode: "power",
++    sort_individual_devices: false,
++    entities: {
++      grid: {
++        entity: "sensor.grid",
++        display_state: "one_way",
++        energy_entity: {
++          consumption: "sensor.peak | sensor.off_peak",
++          production: "sensor.export",
++        },
++      },
++      solar: { entity: "sensor.solar", energy_entity: "sensor.solar_wh" },
++      battery: { batteries: [meteredUnit("a"), meteredUnit("b")] },
++      individual: [
++        {
++          entity: "sensor.charger",
++          name: "Charger",
++          display_zero: false,
++          energy_entity: "sensor.charger_wh",
++          energy_zero_tolerance: 100,
++        },
++        { entity: "sensor.pc", name: "PC", energy_entity: "sensor.pc_wh" },
++      ],
++    },
++  };
++  const states = {
++    "sensor.grid": "700",
++    "sensor.solar": "0",
++    "sensor.a_in": "0",
++    "sensor.a_out": "0",
++    "sensor.a_soc": sensor("19", { unit: "%" }),
++    "sensor.b_in": "0",
++    "sensor.b_out": "0",
++    "sensor.b_soc": sensor("19", { unit: "%" }),
++    "sensor.charger": "0",
++    "sensor.pc": "194",
++  };
++  const statistics = {
++    "sensor.peak": 9000,
++    "sensor.off_peak": 21000,
++    "sensor.export": 0,
++    "sensor.solar_wh": 2000,
++    "sensor.a_in_wh": 330,
++    "sensor.a_out_wh": 320,
++    "sensor.b_in_wh": 330,
++    "sensor.b_out_wh": 280,
++    "sensor.charger_wh": 26400,
++    "sensor.pc_wh": 230,
++  };
++  test("shows both on every node and balances the home's day from the sources", async () => {
++    const card = await mountCard(EnergyFlowCardPlus, combined, fakeHass({ states, statistics }));
++    await expect.poll(() => dayTexts(card.root, ".home")).toEqual(["31.9 kWh"]);
++    expect(card.text("span.home")).toBe("700 W");
++    expect(dayTexts(card.root, ".grid")).toEqual(["30 kWh"]);
++    expect(dayTexts(card.root, ".solar")).toEqual(["2 kWh"]);
++    expect(dayTexts(card.root, ".battery-unit:first-child")).toEqual(["330 Wh", "320 Wh"]);
++    expect(dayTexts(card.root, ".individual-bottom")).toEqual(["230 Wh"]);
++  });
++
++  test("keeps a device that ran today, unless it stayed under its tolerance", async () => {
++    const charged = await mountCard(EnergyFlowCardPlus, combined, fakeHass({ states, statistics }));
++    await expect.poll(() => dayTexts(charged.root, ".individual-top")).toEqual(["26.4 kWh"]);
++
++    const standby = { ...statistics, "sensor.charger_wh": 36 };
++    const idle = await mountCard(
++      EnergyFlowCardPlus,
++      combined,
++      fakeHass({ states, statistics: standby })
++    );
++    await expect.poll(() => dayTexts(idle.root, ".individual-top")).toEqual(["230 Wh"]);
++  });
++
++  test("shows the live power and no total while the statistics fail to load", async () => {
++    const card = await mountCard(
++      EnergyFlowCardPlus,
++      combined,
++      fakeHass({ states, statistics: statisticsDown })
++    );
++    expect(card.text("span.home")).toBe("700 W");
++    expect(dayTexts(card.root, ".solar")).toEqual(["–"]);
++  });
++});
 diff --git a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
-index 322bb20..6f06b0c 100644
+index 322bb20..e44047c 100644
 --- a/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
 +++ b/packages/flixlix-cards/energy-flow-card-plus/src/energy-flow-card-plus.ts
-@@ -3,6 +3,7 @@ import {
+@@ -2,7 +2,10 @@ import { FlowLayoutController } from "@flixlix-cards/shared/components/flows/mea
+ import {
    computeCardState,
    type CardState,
++  dayReadings,
++  dayStatisticIds,
    energyReadings,
 +  powerReadings,
    visibilityConditions,
    watchedEntities,
  } from "@flixlix-cards/shared/card-state";
-@@ -22,6 +23,8 @@ import {
+@@ -17,11 +20,14 @@ import {
+   type LovelaceGridOptions,
+ } from "@flixlix-cards/shared/types";
+ import { applyCardState, stopFlowDots } from "@flixlix-cards/shared/utils/apply-card-state";
++import { DayTotalsController } from "@flixlix-cards/shared/utils/day-totals-controller";
+ import { EnergyPeriodController } from "@flixlix-cards/shared/utils/energy-period-controller";
+ import {
    assertRenderableFlowCardConfig,
    clickableEntitiesWithDefault,
    displayZeroLinesWithDefaults,
@@ -166,16 +273,11 @@ index 322bb20..6f06b0c 100644
  } from "@flixlix-cards/shared/utils/flow-card-config";
  import { EntityActions } from "@flixlix-cards/shared/utils/entity-actions";
  import { defaultValues, getDefaultConfig } from "@flixlix-cards/shared/utils/get-default-config";
-@@ -53,12 +56,16 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -53,11 +59,20 @@ export class EnergyFlowCardPlus extends LitElement {
    @state() private _config!: EnergyFlowCardPlusConfig;
    private readonly _width = new WidthController(this, "#energy-flow-card-plus");
    @state() private _pageHidden = isPageHidden();
 -  private readonly _energy = new EnergyPeriodController(this, () => ({
--    hass: this.hass,
--    collectionKey: this._config?.collection_key,
--    statisticIds: energyStatisticIds(this._config?.entities),
--    fossil: this._fossilSource(),
--  }));
 +  private readonly _energy = new EnergyPeriodController(this, () =>
 +    this._live
 +      ? null
@@ -186,10 +288,17 @@ index 322bb20..6f06b0c 100644
 +          fossil: this._fossilSource(),
 +        }
 +  );
++  /** Today's energy under the live power, for the nodes with an `energy_entity`. */
++  private readonly _day = new DayTotalsController(this, () => ({
+     hass: this.hass,
+-    collectionKey: this._config?.collection_key,
+-    statisticIds: energyStatisticIds(this._config?.entities),
+-    fossil: this._fossilSource(),
++    statisticIds: this._live ? dayStatisticIds(this._config?.entities) : [],
+   }));
    private _cardState?: CardState;
    private _appliedCardState?: CardState;
-   private readonly _actions = new EntityActions(this, () => ({
-@@ -78,10 +85,19 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -78,10 +93,19 @@ export class EnergyFlowCardPlus extends LitElement {
      this._pageHidden = isPageHidden();
    };
  
@@ -210,7 +319,7 @@ index 322bb20..6f06b0c 100644
        min_flow_rate: coerceNumber(config.min_flow_rate, defaultValues.minFlowRate),
        max_flow_rate: coerceNumber(config.max_flow_rate, defaultValues.maxFlowRate),
        base_decimals: coerceNumber(config.base_decimals, defaultValues.baseDecimals),
-@@ -90,8 +106,11 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -90,8 +114,11 @@ export class EnergyFlowCardPlus extends LitElement {
        mega_threshold: coerceNumber(config.mega_threshold, defaultValues.megaThreshold),
        max_expected_power: coerceNumber(config.max_expected_power, defaultValues.maxExpectedPower),
        min_expected_power: coerceNumber(config.min_expected_power, defaultValues.minExpectedPower),
@@ -224,7 +333,11 @@ index 322bb20..6f06b0c 100644
        clickable_entities: clickableEntitiesWithDefault(config.clickable_entities),
      };
    }
-@@ -152,12 +171,14 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -149,15 +176,19 @@ export class EnergyFlowCardPlus extends LitElement {
+       void this._energy.refresh();
+     }
+     this._conditions.sync();
++    this._day.sync();
      this._cardState = computeCardState({
        config: this._config,
        hass: this.hass,
@@ -242,10 +355,11 @@ index 322bb20..6f06b0c 100644
 +            this._energy.growthMap,
 +            this._energy.fossilConsumption
 +          ),
++      day: this._live ? dayReadings(this._config.entities, this._day.growth) : undefined,
        templates: this._templates.templates(this._config),
        conditionContext: this._conditions.context,
        width: this._width.width,
-@@ -170,7 +191,7 @@ export class EnergyFlowCardPlus extends LitElement {
+@@ -170,7 +201,7 @@ export class EnergyFlowCardPlus extends LitElement {
      if (!this._config || !this.hass) {
        return nothing;
      }
@@ -308,8 +422,110 @@ index 24c5e5c..f3a3607 100644
  ] as const;
  
  const advancedFieldsGrid = () => ({
+diff --git a/packages/shared/src/card-state/day.ts b/packages/shared/src/card-state/day.ts
+new file mode 100644
+index 0000000..d86b86e
+--- /dev/null
++++ b/packages/shared/src/card-state/day.ts
+@@ -0,0 +1,40 @@
++import { type TwoWayDay } from "@flixlix-cards/shared/types";
++import { formatter } from "./format";
++import { type DayTotal, type TwoWayTotal } from "./readings/day";
++import { type CardStateInput } from "./types";
++
++const MISSING = "–";
++
++const dayText = ({ hass, config }: CardStateInput, total: DayTotal): string | undefined => {
++  if (total === undefined) {
++    return undefined;
++  }
++  return total === null ? MISSING : formatter(hass, config, "energy")(total, { reading: true });
++};
++
++export const solarDay = (input: CardStateInput) => dayText(input, input.day?.solar);
++export const homeDay = (input: CardStateInput) => dayText(input, input.day?.home);
++export const individualDay = (input: CardStateInput, index: number) =>
++  dayText(input, input.day?.individuals[index]);
++
++/** Import always, export only once there is some: most days of a small installation have none. */
++export const gridDay = (input: CardStateInput): TwoWayDay | undefined => {
++  const grid = input.day?.grid;
++  if (!grid || (grid.into === undefined && grid.outOf === undefined)) {
++    return undefined;
++  }
++  return {
++    into: grid.into ? dayText(input, grid.into) : undefined,
++    outOf: dayText(input, grid.outOf),
++  };
++};
++
++export const batteryDay = (
++  input: CardStateInput,
++  index: number
++): Required<TwoWayDay> | undefined => {
++  const unit: TwoWayTotal | undefined = input.day?.batteryUnits[index];
++  const into = dayText(input, unit?.into);
++  const outOf = dayText(input, unit?.outOf);
++  return into === undefined || outOf === undefined ? undefined : { into, outOf };
++};
+diff --git a/packages/shared/src/card-state/index.ts b/packages/shared/src/card-state/index.ts
+index 07b872c..f5784cc 100644
+--- a/packages/shared/src/card-state/index.ts
++++ b/packages/shared/src/card-state/index.ts
+@@ -18,6 +18,7 @@ export {
+   houseWires,
+ } from "./house-wires";
+ export { type ScaledReading } from "./format";
++export { type DayReadings, dayReadings, dayStatisticIds } from "./readings/day";
+ export { energyReader, energyReadings } from "./readings/energy";
+ export { powerReadings, wattsReader } from "./readings/power";
+ export type * from "./types";
+diff --git a/packages/shared/src/card-state/individuals.ts b/packages/shared/src/card-state/individuals.ts
+index 607b29d..fb40c7d 100644
+--- a/packages/shared/src/card-state/individuals.ts
++++ b/packages/shared/src/card-state/individuals.ts
+@@ -7,6 +7,7 @@ import {
+ import { convertColorListToHex } from "@flixlix-cards/shared/utils/convert-color";
+ import { isNumberValue, nonEmpty, sortedCopy } from "@flixlix-cards/shared/utils/utils";
+ import { type HomeAssistant } from "custom-card-helpers";
++import { individualDay } from "./day";
+ import { type Formatter } from "./format";
+ import { type Normalized } from "./normalize";
+ import { type CardStateInput, type IndividualSlot, type ReadyCardState } from "./types";
+@@ -115,13 +116,14 @@ type DeviceReading = {
+   feeding: boolean;
+   templateResult: string | undefined;
+   secondaryPeriodValue: number | null;
++  day?: string;
+ };
+ 
+ const deviceNode = (
+   input: CardStateInput,
+   format: Formatter,
+   field: IndividualDeviceType,
+-  { state, has, feeding, templateResult, secondaryPeriodValue }: DeviceReading,
++  { state, has, feeding, templateResult, secondaryPeriodValue, day }: DeviceReading,
+   fallbackName: string
+ ): IndividualObject => ({
+   field,
+@@ -142,6 +144,7 @@ const deviceNode = (
+     accept_negative: feeding,
+     reading: true,
+   }),
++  day,
+   secondary: individualSecondary(input.hass, format, field, templateResult, secondaryPeriodValue),
+ });
+ 
+@@ -166,6 +169,7 @@ export const individualNodes = (
+             feeding: feedingIndividuals[index] ?? false,
+             templateResult: input.templates.individual[index],
+             secondaryPeriodValue: periodSecondaries(input)?.individuals[index] ?? null,
++            day: individualDay(input, index),
+           },
+           "Individual"
+         )
 diff --git a/packages/shared/src/card-state/nodes.ts b/packages/shared/src/card-state/nodes.ts
-index 456a968..2f2eefc 100644
+index 456a968..4737a1d 100644
 --- a/packages/shared/src/card-state/nodes.ts
 +++ b/packages/shared/src/card-state/nodes.ts
 @@ -5,6 +5,7 @@ import {
@@ -320,15 +536,17 @@ index 456a968..2f2eefc 100644
    type ConfigEntities,
    type GridObject,
    type HomeObject,
-@@ -23,6 +24,7 @@ import { isNumberValue } from "@flixlix-cards/shared/utils/utils";
+@@ -22,7 +23,9 @@ import { unavailableOrMisconfiguredError } from "@flixlix-cards/shared/utils/una
+ import { isNumberValue } from "@flixlix-cards/shared/utils/utils";
  import { type HomeAssistant } from "custom-card-helpers";
  import { html } from "lit";
++import { batteryDay, gridDay, homeDay, solarDay } from "./day";
  import { type Formatter } from "./format";
 +import { adjustZeroTolerance } from "./tolerance";
  import { type Normalized } from "./normalize";
  import { type NodeFlows } from "./solve";
  import { type CardStateInput, type ReadyReadings } from "./types";
-@@ -87,7 +89,11 @@ const nodeActions = (entity: ActionConfigSet | undefined): ActionConfigSet => ({
+@@ -87,7 +90,11 @@ const nodeActions = (entity: ActionConfigSet | undefined): ActionConfigSet => ({
  });
  
  /** A node's own `unit_of_measurement`, `unit_white_space` and `decimals`. */
@@ -341,7 +559,23 @@ index 456a968..2f2eefc 100644
    unit: entity?.unit_of_measurement,
    unitWhiteSpace: entity?.unit_white_space,
    decimals: entity?.decimals,
-@@ -245,7 +251,54 @@ const stateOfChargeFormat = (battery: ConfigEntities["battery"]) => ({
+@@ -142,6 +149,7 @@ export const gridNode = (context: NodeContext): GridObject => {
+       fromGrid: format(totals.gridImport, options),
+       toGrid: format(totals.gridExport, options),
+     },
++    day: gridDay(input),
+     powerOutage,
+     icon: balance.outage
+       ? powerOutage.icon
+@@ -203,6 +211,7 @@ export const solarNode = (context: NodeContext): SolarObject => {
+       solar?.display_zero_state !== false || ownProduction > 0
+         ? format(ownProduction, nodeFormat(solar))
+         : undefined,
++    day: solarDay(input),
+     icon: computeFieldIcon(hass, solar, "mdi:solar-power"),
+     name: computeFieldName(
+       hass,
+@@ -245,7 +254,55 @@ const stateOfChargeFormat = (battery: ConfigEntities["battery"]) => ({
    decimals: battery?.state_of_charge_decimals ?? 0,
  });
  
@@ -385,6 +619,7 @@ index 456a968..2f2eefc 100644
 +        fromBattery: format(state.fromBattery, options),
 +        stateOfCharge: format(soc, socFormat),
 +      },
++      day: batteryDay(input, index),
 +      tap_action: unit.tap_action,
 +      hold_action: unit.hold_action,
 +      double_tap_action: unit.double_tap_action,
@@ -397,7 +632,7 @@ index 456a968..2f2eefc 100644
    const { totals, flows } = balance;
    const { hass } = input;
    const { entities } = input.config;
-@@ -289,6 +342,7 @@ export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObj
+@@ -289,6 +346,7 @@ export const batteryNode = ({ input, balance, format }: NodeContext): BatteryObj
        icon_type: undefined,
        circle_type: battery?.color_circle,
      },
@@ -405,6 +640,155 @@ index 456a968..2f2eefc 100644
    };
  };
  
+@@ -298,6 +356,7 @@ export const homeNode = (context: NodeContext, label: string): HomeObject => {
+   return {
+     entity: home?.entity,
+     has: !!home?.entity,
++    day: homeDay(context.input),
+     state: null,
+     icon: computeFieldIcon(hass, home, "mdi:home"),
+     name: computeFieldName(hass, home, label),
+diff --git a/packages/shared/src/card-state/normalize.ts b/packages/shared/src/card-state/normalize.ts
+index aa3db14..f635650 100644
+--- a/packages/shared/src/card-state/normalize.ts
++++ b/packages/shared/src/card-state/normalize.ts
+@@ -10,7 +10,7 @@ import { conditionsMet } from "./conditions";
+ import { adjustZeroTolerance } from "./tolerance";
+ import { type CardStateInput, type ReadyReadings, type TwoWayReading } from "./types";
+ 
+-type NormalizeInput = Pick<CardStateInput, "config" | "hass" | "conditionContext">;
++type NormalizeInput = Pick<CardStateInput, "config" | "hass" | "conditionContext" | "day">;
+ 
+ /** What each node puts in or takes out, after signs, tolerance, outage and display_zero. */
+ export type NodeTotals = Readonly<{
+@@ -158,12 +158,19 @@ const individualTotals = (input: NormalizeInput, readings: ReadyReadings) =>
+     deviceTotal(field, readings.individuals[index])
+   );
+ 
++/** Energy used today keeps a device on the card after it stopped. */
++const ranToday = (
++  field: IndividualDeviceType | undefined,
++  dayTotal: number | null | undefined
++): boolean => !!field?.entity && !!dayTotal && dayTotal >= (field.energy_zero_tolerance ?? 0);
++
+ const individualShown = (
+   input: NormalizeInput,
+   field: IndividualDeviceType | undefined,
+-  total: number
++  total: number,
++  dayTotal: number | null | undefined
+ ): boolean =>
+-  deviceShown(field, total) &&
++  (deviceShown(field, total) || ranToday(field, dayTotal)) &&
+   conditionsMet(field?.visibility ?? [], input.hass, input.conditionContext);
+ 
+ const feedingIndividuals = (input: NormalizeInput, readings: ReadyReadings) =>
+@@ -185,7 +192,7 @@ const presenceOf = (
+       (entities.solar?.display_zero !== false || nodes.toleratedSolar > 0),
+     battery: hasEntity(entities.battery) && shownWithTotals(entities.battery, nodes.battery),
+     individuals: individuals.map((total, index) =>
+-      individualShown(input, entities.individual?.[index], total)
++      individualShown(input, entities.individual?.[index], total, input.day?.individuals[index])
+     ),
+     auxiliary: deviceShown(entities.auxiliary, auxiliary),
+   };
+diff --git a/packages/shared/src/card-state/readings/day.ts b/packages/shared/src/card-state/readings/day.ts
+new file mode 100644
+index 0000000..de9978f
+--- /dev/null
++++ b/packages/shared/src/card-state/readings/day.ts
+@@ -0,0 +1,91 @@
++import { getEntityNames } from "@flixlix-cards/shared/states/utils/mutli-entity";
++import { type ComboEntity, type ConfigEntities } from "@flixlix-cards/shared/types";
++
++/** A day total in Wh: undefined without an energy entity, null while it is not known. */
++export type DayTotal = number | null | undefined;
++export type TwoWayTotal = { into: DayTotal; outOf: DayTotal };
++
++export type DayReadings = {
++  grid: TwoWayTotal;
++  solar: DayTotal;
++  batteryUnits: TwoWayTotal[];
++  /** Balanced from the sources; undefined while a source has no energy entity. */
++  home: DayTotal;
++  individuals: DayTotal[];
++};
++
++type EnergyEntity = string | ComboEntity | undefined;
++
++const idsOf = (entity: EnergyEntity): string[] => {
++  const names = typeof entity === "object" ? [entity.consumption, entity.production] : [entity];
++  return names.flatMap((name) => (name ? getEntityNames(name) : [])).filter(Boolean);
++};
++
++/** Every statistic the day totals are read from. */
++export const dayStatisticIds = (entities: ConfigEntities | undefined): string[] => {
++  if (!entities) {
++    return [];
++  }
++  const { grid, solar, battery, individual } = entities;
++  const nodes = [grid, solar, ...(battery?.batteries ?? []), ...(individual ?? [])];
++  return [...new Set(nodes.flatMap((node) => idsOf(node?.energy_entity)))];
++};
++
++const known = (total: DayTotal): total is number => typeof total === "number";
++
++/** Null while one of the totals is not known, undefined when one has no entity. */
++const sum = (totals: DayTotal[]): DayTotal => {
++  if (totals.includes(undefined)) {
++    return undefined;
++  }
++  return totals.every(known) ? totals.reduce((total, value) => total + value, 0) : null;
++};
++
++const homeTotal = (
++  entities: ConfigEntities,
++  { grid, solar, batteryUnits }: Pick<DayReadings, "grid" | "solar" | "batteryUnits">
++): DayTotal => {
++  const { battery } = entities;
++  // A battery shown as a single circle has no totals to balance the home with.
++  if (battery?.entity && batteryUnits.length === 0) {
++    return undefined;
++  }
++  const into = sum([
++    ...(entities.grid ? [grid.outOf] : []),
++    ...(entities.solar ? [solar] : []),
++    ...batteryUnits.map((unit) => unit.outOf),
++  ]);
++  const outOf = sum([
++    ...(typeof entities.grid?.energy_entity === "object" ? [grid.into] : []),
++    ...batteryUnits.map((unit) => unit.into),
++  ]);
++  return known(into) && known(outOf) ? Math.max(into - outOf, 0) : sum([into, outOf]);
++};
++
++/** Today's energy per node, from each statistic's growth in Wh since midnight. */
++export const dayReadings = (
++  entities: ConfigEntities,
++  growth: Readonly<Record<string, number>>
++): DayReadings => {
++  const read = (entity: string | undefined): DayTotal => {
++    if (!entity) {
++      return undefined;
++    }
++    const total = sum(getEntityNames(entity).map((id) => growth[id] ?? null));
++    return known(total) ? Math.max(total, 0) : total;
++  };
++  const twoWay = (entity: EnergyEntity): TwoWayTotal =>
++    typeof entity === "object"
++      ? { into: read(entity.production), outOf: read(entity.consumption) }
++      : { into: undefined, outOf: read(entity) };
++  const totals = {
++    grid: twoWay(entities.grid?.energy_entity),
++    solar: twoWay(entities.solar?.energy_entity).outOf,
++    batteryUnits: (entities.battery?.batteries ?? []).map((unit) => twoWay(unit.energy_entity)),
++  };
++  return {
++    ...totals,
++    home: homeTotal(entities, totals),
++    individuals: (entities.individual ?? []).map((device) => read(device.energy_entity)),
++  };
++};
 diff --git a/packages/shared/src/card-state/readings/energy.ts b/packages/shared/src/card-state/readings/energy.ts
 index 76a681d..3dd56f8 100644
 --- a/packages/shared/src/card-state/readings/energy.ts
@@ -436,10 +820,18 @@ index a9331cf..e081bf7 100644
      generator: generator ? read(generator) : null,
      individuals: (entities.individual ?? []).map((individual) =>
 diff --git a/packages/shared/src/card-state/types.ts b/packages/shared/src/card-state/types.ts
-index b5410b1..c0c17e2 100644
+index b5410b1..0d3e599 100644
 --- a/packages/shared/src/card-state/types.ts
 +++ b/packages/shared/src/card-state/types.ts
-@@ -41,6 +41,8 @@ export type ReadyReadings = {
+@@ -13,6 +13,7 @@ import {
+ } from "@flixlix-cards/shared/types";
+ import { type HomeAssistant } from "custom-card-helpers";
+ import { type ConditionContext } from "./conditions";
++import { type DayReadings } from "./readings/day";
+ 
+ /**
+  * What a reading measures. It picks the display units (W or Wh) and which direction a single
+@@ -41,6 +42,8 @@ export type ReadyReadings = {
    /** `secondary` is the part of `total` contributed by a summed secondary entity. */
    solar: { total: number | null; secondary: number };
    battery: TwoWayReading;
@@ -448,6 +840,15 @@ index b5410b1..c0c17e2 100644
    /** The home entity's own reading, used when `override_state` is set. */
    home: number | null;
    /** The generator's reading during a power outage. */
+@@ -61,6 +64,8 @@ export type CardStateInput = {
+   /** Used for names, icons, translations and non-numeric entity states only. */
+   hass: HomeAssistant;
+   readings: Readings;
++  /** Today's energy, shown under each node's live power; left out by cards that show one of them. */
++  day?: DayReadings;
+   templates: TemplatesObj;
+   /** The screen and the time, for an individual device's `visibility` conditions. */
+   conditionContext: ConditionContext;
 diff --git a/packages/shared/src/card-state/watched-entities.ts b/packages/shared/src/card-state/watched-entities.ts
 index 9ac3a7b..74826d5 100644
 --- a/packages/shared/src/card-state/watched-entities.ts
@@ -462,10 +863,10 @@ index 9ac3a7b..74826d5 100644
      home,
 diff --git a/packages/shared/src/components/battery-bank.ts b/packages/shared/src/components/battery-bank.ts
 new file mode 100644
-index 0000000..17bc235
+index 0000000..0832877
 --- /dev/null
 +++ b/packages/shared/src/components/battery-bank.ts
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,100 @@
 +import {
 +  type BatteryUnitObject,
 +  type CardMainContext,
@@ -475,6 +876,7 @@ index 0000000..17bc235
 +import { nonEmpty } from "@flixlix-cards/shared/utils/utils";
 +import { html, nothing, type TemplateResult } from "lit";
 +import { styleMap } from "lit/directives/style-map.js";
++import { dayTotal } from "./day-total";
 +
 +const MISSING = "–";
 +
@@ -548,7 +950,8 @@ index 0000000..17bc235
 +        : nothing
 +    }
 +    <span class="battery-unit-name">${unit.name}</span>
-+    ${energyRows(unit)}
++    ${energyRows(unit)} ${dayTotal(unit.day?.into, "mdi:arrow-down")}
++    ${dayTotal(unit.day?.outOf, "mdi:arrow-up")}
 +  </div>`;
 +};
 +
@@ -564,6 +967,21 @@ index 0000000..17bc235
 +  html`<div class="circle-container battery" style="--flow-columns: ${columns}">
 +    <div class="battery-bank">${units.map((unit) => batteryUnit(main, config, unit))}</div>
 +  </div>`;
+diff --git a/packages/shared/src/components/day-total.ts b/packages/shared/src/components/day-total.ts
+new file mode 100644
+index 0000000..94e125b
+--- /dev/null
++++ b/packages/shared/src/components/day-total.ts
+@@ -0,0 +1,9 @@
++import { html, nothing } from "lit";
++
++/** Today's energy, under a node's live power. */
++export const dayTotal = (text: string | undefined, icon?: string) =>
++  text === undefined
++    ? nothing
++    : html`<span class="day">
++        ${icon ? html`<ha-icon class="small" .icon=${icon}></ha-icon>` : nothing}${text}
++      </span>`;
 diff --git a/packages/shared/src/components/flow-card.ts b/packages/shared/src/components/flow-card.ts
 index d2e40da..8cb080e 100644
 --- a/packages/shared/src/components/flow-card.ts
@@ -690,6 +1108,103 @@ index a3f658d..73dae36 100644
      rightTop: circle("individual-right-top"),
      rightBottom: circle("individual-right-bottom"),
      auxiliary: circle("auxiliary"),
+diff --git a/packages/shared/src/components/grid.ts b/packages/shared/src/components/grid.ts
+index dcdf016..97b39dd 100644
+--- a/packages/shared/src/components/grid.ts
++++ b/packages/shared/src/components/grid.ts
+@@ -5,6 +5,7 @@ import {
+   type GridObject,
+ } from "@flixlix-cards/shared/types";
+ import { html, nothing } from "lit";
++import { dayTotal } from "./day-total";
+ import { type DisplayState, directionShown } from "./display-state";
+ import { generalSecondarySpan } from "./spans/general-secondary-span";
+ 
+@@ -154,6 +155,7 @@ export const gridElement = (
+             </span>`
+           : nothing
+       }
++      ${dayTotal(grid.day?.outOf, "mdi:arrow-right")} ${dayTotal(grid.day?.into, "mdi:arrow-left")}
+       ${
+         grid.powerOutage.isOutage && !grid.powerOutage.entityGenerator
+           ? html`<span class="grid power-outage">${grid.powerOutage.name}</span>`
+diff --git a/packages/shared/src/components/home.ts b/packages/shared/src/components/home.ts
+index 431bf1d..d15c4ea 100644
+--- a/packages/shared/src/components/home.ts
++++ b/packages/shared/src/components/home.ts
+@@ -6,6 +6,7 @@ import {
+   type HomeObject,
+ } from "@flixlix-cards/shared/types";
+ import { html, nothing, svg } from "lit";
++import { dayTotal } from "./day-total";
+ import { generalSecondarySpan } from "./spans/general-secondary-span";
+ 
+ export const homeElement = (
+@@ -55,6 +56,7 @@ export const homeElement = (
+         ${generalSecondarySpan(main, home.secondary, "home")}
+         ${home.icon !== " " ? html`<ha-icon id="home-icon" .icon=${home.icon}></ha-icon>` : nothing}
+         <span class="home">${ring.usageText}</span>
++        ${dayTotal(home.day)}
+         <svg class="home-circle-sections">
+           <circle
+             class="solar"
+diff --git a/packages/shared/src/components/individual-element.ts b/packages/shared/src/components/individual-element.ts
+index c6745e8..b452db3 100644
+--- a/packages/shared/src/components/individual-element.ts
++++ b/packages/shared/src/components/individual-element.ts
+@@ -5,6 +5,7 @@ import {
+   type IndividualObject,
+ } from "@flixlix-cards/shared/types";
+ import { html, nothing, type TemplateResult } from "lit";
++import { dayTotal } from "./day-total";
+ import { type FlowLine } from "./flows/geometry";
+ import { flowDot } from "./flow-dot";
+ import { spacer } from "./spacer";
+@@ -81,6 +82,7 @@ export const deviceCircle = (
+           </span>`
+         : nothing
+     }
++    ${dayTotal(node.day)}
+   </div>`;
+ };
+ 
+diff --git a/packages/shared/src/components/solar.ts b/packages/shared/src/components/solar.ts
+index c73c7e5..9c9df24 100644
+--- a/packages/shared/src/components/solar.ts
++++ b/packages/shared/src/components/solar.ts
+@@ -4,6 +4,7 @@ import {
+   type SolarObject,
+ } from "@flixlix-cards/shared/types";
+ import { html, nothing } from "lit";
++import { dayTotal } from "./day-total";
+ import { generalSecondarySpan } from "./spans/general-secondary-span";
+ 
+ export const solarElement = (
+@@ -49,6 +50,7 @@ export const solarElement = (
+       ${
+         solar.display === undefined ? nothing : html` <span class="solar"> ${solar.display} </span>`
+       }
++      ${dayTotal(solar.day)}
+     </div>
+   </div>`;
+ };
+diff --git a/packages/shared/src/preview/fake-hass.ts b/packages/shared/src/preview/fake-hass.ts
+index 759c6bb..c56c48e 100644
+--- a/packages/shared/src/preview/fake-hass.ts
++++ b/packages/shared/src/preview/fake-hass.ts
+@@ -210,6 +210,12 @@ export const withStates = (hass: HomeAssistant, states: StateFixtures): HomeAssi
+ export const fakeHass = (options: FakeHassOptions = {}): HomeAssistant => {
+   const statistics = options.statistics ?? {};
+   const callWS = async (message: MessageBase) => {
++    if (message.type === "recorder/statistic_during_period") {
++      const { start_time } = message.fixed_period as { start_time: string };
++      const window = { start: new Date(start_time), end: new Date() };
++      const growth = typeof statistics === "function" ? await statistics(window) : statistics;
++      return { change: growth[String(message.statistic_id)] ?? null };
++    }
+     if (message.type !== "recorder/statistics_during_period") {
+       throw new Error(`fakeHass: unexpected websocket message ${message.type}`);
+     }
 diff --git a/packages/shared/src/states/utils/statistic-ids.ts b/packages/shared/src/states/utils/statistic-ids.ts
 index 0b56b4e..a04db37 100644
 --- a/packages/shared/src/states/utils/statistic-ids.ts
@@ -823,7 +1338,7 @@ index 0000000..e68e04f
 +  }
 +`;
 diff --git a/packages/shared/src/style/index.ts b/packages/shared/src/style/index.ts
-index 2f4ed40..ea536fc 100644
+index 2f4ed40..9457525 100644
 --- a/packages/shared/src/style/index.ts
 +++ b/packages/shared/src/style/index.ts
 @@ -1,4 +1,6 @@
@@ -833,7 +1348,25 @@ index 2f4ed40..ea536fc 100644
  
  export { convertColorListToHex } from "./convert-color";
  
-@@ -583,4 +585,7 @@ export const styles = css`
+@@ -241,6 +243,17 @@ export const styles = css`
+     overflow: hidden;
+   }
+ 
++  span.day {
++    font-size: 11px;
++    line-height: 12px;
++    font-weight: 500;
++    white-space: nowrap;
++    color: var(--secondary-text-color);
++  }
++  span.day ha-icon.small {
++    --mdc-icon-size: 10px;
++  }
++
+   .individual-top path,
+   .individual-top circle {
+     stroke: var(--individual-left-top-color);
+@@ -583,4 +596,7 @@ export const styles = css`
    .pointer-events-none {
      pointer-events: none;
    }
@@ -843,10 +1376,10 @@ index 2f4ed40..ea536fc 100644
  `;
 diff --git a/packages/shared/src/style/modern.ts b/packages/shared/src/style/modern.ts
 new file mode 100644
-index 0000000..c65bee6
+index 0000000..432a0e8
 --- /dev/null
 +++ b/packages/shared/src/style/modern.ts
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,136 @@
 +import { css } from "lit";
 +
 +/** The `modern` design: tinted, borderless nodes, wider spacing and soft flow lines. */
@@ -934,6 +1467,18 @@ index 0000000..c65bee6
 +  .modern .home .circle svg {
 +    background: none;
 +  }
++  /* Icon, live value and day total have to fit the circle's height. */
++  .modern .circle:has(> .day) {
++    gap: 1px;
++  }
++  .modern .circle:has(> .day) ha-icon:not(.small) {
++    --mdc-icon-size: 20px;
++  }
++  .modern .grid .circle:has(> .day) {
++    font-size: 13px;
++    line-height: 15px;
++    padding-bottom: 2px;
++  }
 +  .modern .battery-bank {
 +    border-width: 0;
 +    border-radius: 22px;
@@ -972,7 +1517,7 @@ index 0000000..c65bee6
 +  }
 +`;
 diff --git a/packages/shared/src/types/config.ts b/packages/shared/src/types/config.ts
-index f12d684..a4544db 100644
+index f12d684..a2e0158 100644
 --- a/packages/shared/src/types/config.ts
 +++ b/packages/shared/src/types/config.ts
 @@ -2,7 +2,9 @@ import {
@@ -994,7 +1539,7 @@ index f12d684..a4544db 100644
    /* LEGACY - JUST TO AVOID ERRORS */
    w_threshold?: number;
    w_decimals?: number;
-@@ -96,13 +100,34 @@ export interface PowerFlowCardPlusConfig extends LovelaceCardConfig, mainConfigO
+@@ -96,13 +100,36 @@ export interface PowerFlowCardPlusConfig extends LovelaceCardConfig, mainConfigO
  export interface EnergyFlowCardPlusConfig extends LovelaceCardConfig, mainConfigOptions {
    entities: ConfigEntities;
    collection_key?: string;
@@ -1017,6 +1562,8 @@ index f12d684..a4544db 100644
 +export interface BatteryUnit extends ActionConfigSet {
 +  /** `consumption` is what it discharges, `production` what it is charged with; meters or power. */
 +  entity: ComboEntity;
++  /** With `mode: power`, the meters whose totals for today are shown under the live value. */
++  energy_entity?: ComboEntity;
 +  state_of_charge?: string;
 +  name?: EntityName;
 +  color?: ColorValue;
@@ -1031,10 +1578,57 @@ index f12d684..a4544db 100644
    state_of_charge_unit?: string;
    state_of_charge_unit_white_space?: boolean;
 diff --git a/packages/shared/src/types/type.ts b/packages/shared/src/types/type.ts
-index 176234d..47cd449 100644
+index 176234d..1e9090a 100644
 --- a/packages/shared/src/types/type.ts
 +++ b/packages/shared/src/types/type.ts
-@@ -231,6 +231,22 @@ export type BatteryObject = ActionConfigSet & {
+@@ -80,6 +80,8 @@ export interface BaseConfigEntity extends ActionConfigSet {
+   use_metadata?: boolean;
+   secondary_info?: SecondaryInfoType;
+   invert_state?: boolean;
++  /** With `mode: power`, the energy meter whose total for today is shown under the live value. */
++  energy_entity?: string | ComboEntity;
+ }
+ 
+ export type GridPowerOutage = {
+@@ -108,6 +110,9 @@ export type IndividualDeviceType = BaseConfigEntity & {
+   show_direction?: boolean;
+   accept_negative?: boolean;
+   secondary_info?: SummableSecondaryInfoType;
++  energy_entity?: string;
++  /** From this many Wh today, the device is shown even while it draws nothing. */
++  energy_zero_tolerance?: number;
+   /** Shown only while all of these hold, as in a card's visibility tab; always shown without. */
+   visibility?: VisibilityCondition[];
+ };
+@@ -153,6 +158,9 @@ export type SecondaryInfoObject = ActionConfigSet & {
+   show: boolean;
+ };
+ 
++/** Today's energy of a node with two directions, formatted; a direction is left out at zero. */
++export type TwoWayDay = { into?: string; outOf?: string };
++
+ export type GridObject = ActionConfigSet & {
+   entity: string | ComboEntity | undefined;
+   has: boolean;
+@@ -164,6 +172,8 @@ export type GridObject = ActionConfigSet & {
+     toHome: NodeState;
+   };
+   display: { fromGrid: string; toGrid: string };
++  /** Today's import (`outOf`) and export (`into`). */
++  day?: TwoWayDay;
+   powerOutage: {
+     has: boolean;
+     isOutage: boolean;
+@@ -200,6 +210,8 @@ export type SolarObject = ActionConfigSet & {
+   };
+   /** The formatted production, or undefined when it is hidden. */
+   display: string | undefined;
++  /** Today's production, formatted. */
++  day?: string;
+   icon: string;
+   name: string;
+   secondary: SecondaryInfoObject;
+@@ -231,9 +243,29 @@ export type BatteryObject = ActionConfigSet & {
      icon_type?: string | boolean;
      circle_type?: CircleColorType;
    };
@@ -1054,9 +1648,130 @@ index 176234d..47cd449 100644
 +  live: boolean;
 +  state: { toBattery: NodeState; fromBattery: NodeState };
 +  display: { toBattery: string; fromBattery: string; stateOfCharge: string };
++  /** What it was charged with (`into`) and discharged (`outOf`) today. */
++  day?: Required<TwoWayDay>;
  };
  
  export type HomeObject = ActionConfigSet & {
++  /** Today's consumption, formatted. */
++  day?: string;
+   entity: string | undefined;
+   has: boolean;
+   state: NodeState;
+@@ -273,6 +305,8 @@ export type IndividualObject = {
+   showDirection: boolean;
+   /** The formatted state. */
+   displayState: string;
++  /** Today's energy, formatted. */
++  day?: string;
+   secondary: ActionConfigSet & {
+     entity: string | undefined;
+     icon: string | undefined;
+diff --git a/packages/shared/src/utils/day-totals-controller.ts b/packages/shared/src/utils/day-totals-controller.ts
+new file mode 100644
+index 0000000..ec98560
+--- /dev/null
++++ b/packages/shared/src/utils/day-totals-controller.ts
+@@ -0,0 +1,99 @@
++import { type HomeAssistant } from "custom-card-helpers";
++import { type ReactiveController, type ReactiveElement } from "lit";
++
++type DayTotalsSource = { hass: HomeAssistant | undefined; statisticIds: string[] };
++
++const STATISTICS_INTERVAL = 5 * 60 * 1000;
++/** Home Assistant compiles statistics a few seconds after every fifth minute. */
++const COMPILE_DELAY = 20 * 1000;
++
++const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0));
++
++const untilNextStatistics = () =>
++  STATISTICS_INTERVAL - ((Date.now() - COMPILE_DELAY) % STATISTICS_INTERVAL);
++
++/** Growth in Wh, up to the last five minutes; 0 for a statistic without data in the period. */
++const fetchGrowth = async (hass: HomeAssistant, statisticId: string, start: Date) => {
++  const { change } = await hass.callWS<{ change?: number | null }>({
++    type: "recorder/statistic_during_period",
++    statistic_id: statisticId,
++    fixed_period: { start_time: start.toISOString() },
++    types: ["change"],
++    units: { energy: "Wh" },
++  });
++  return change ?? 0;
++};
++
++/**
++ * Each statistic's growth since midnight, whatever period the dashboard shows: refetched as Home
++ * Assistant compiles new statistics and when the page is shown again.
++ */
++export class DayTotalsController implements ReactiveController {
++  /** In Wh; a statistic that never loaded today is missing. */
++  public growth: Record<string, number> = {};
++  private _day = 0;
++  private _ids = "";
++  private _timer?: ReturnType<typeof setTimeout>;
++  private _generation = 0;
++
++  constructor(
++    private readonly _host: ReactiveElement,
++    private readonly _source: () => DayTotalsSource
++  ) {
++    _host.addController(this);
++  }
++
++  hostConnected(): void {
++    document.addEventListener("visibilitychange", this._onVisible);
++    void this._refresh();
++  }
++
++  hostDisconnected(): void {
++    document.removeEventListener("visibilitychange", this._onVisible);
++    clearTimeout(this._timer);
++    this._generation++;
++  }
++
++  /** Loads once `hass` is there and again when the statistics change. Cheap on every update. */
++  sync(): void {
++    const { hass, statisticIds } = this._source();
++    if (hass && statisticIds.join() !== this._ids) {
++      void this._refresh();
++    }
++  }
++
++  private readonly _onVisible = () => {
++    if (document.visibilityState === "visible") {
++      void this._refresh();
++    }
++  };
++
++  private async _refresh(): Promise<void> {
++    clearTimeout(this._timer);
++    const { hass, statisticIds } = this._source();
++    if (!hass) {
++      return;
++    }
++    this._ids = statisticIds.join();
++    if (statisticIds.length === 0) {
++      return;
++    }
++    const generation = ++this._generation;
++    this._timer = setTimeout(() => void this._refresh(), untilNextStatistics());
++    const start = startOfToday();
++    const results = await Promise.allSettled(
++      statisticIds.map(async (id) => [id, await fetchGrowth(hass, id, start)] as const)
++    );
++    if (generation !== this._generation) {
++      return;
++    }
++    const loaded = results.flatMap((result) =>
++      result.status === "fulfilled" ? [result.value] : []
++    );
++    // A failed request keeps the last total, unless that was yesterday's.
++    const previous = this._day === start.getTime() ? this.growth : {};
++    this._day = start.getTime();
++    this.growth = { ...previous, ...Object.fromEntries(loaded) };
++    this._host.requestUpdate();
++  }
++}
 diff --git a/packages/shared/src/utils/energy-dashboard-entities.ts b/packages/shared/src/utils/energy-dashboard-entities.ts
 index e1d0f97..553d9ad 100644
 --- a/packages/shared/src/utils/energy-dashboard-entities.ts

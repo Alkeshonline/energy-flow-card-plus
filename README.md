@@ -58,6 +58,36 @@ entities:
         state_of_charge: sensor.battery_1_soc
 ```
 
+### Puissance et cumul du jour dans la même carte
+
+Avec `mode: power`, `energy_entity` ajoute sous la puissance d'un nœud son énergie depuis minuit, relue toutes les 5 minutes dans les statistiques de Home Assistant. Ce cumul ne dépend pas de la période choisie dans le tableau Énergie.
+
+| Option                  | Où                                       | Description                                                                                        |
+| ----------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `energy_entity`         | `grid`, chaque batterie de `batteries`   | `consumption` et `production`, comme `entity`. L'injection n'apparaît que si elle n'est pas nulle. |
+| `energy_entity`         | `solar`, chaque appareil de `individual` | Un compteur, ou plusieurs séparés par une barre verticale.                                         |
+| `energy_zero_tolerance` | chaque appareil de `individual`          | L'appareil reste affiché, même arrêté, s'il a consommé au moins ce nombre de Wh dans la journée.   |
+
+Le cumul de la maison est calculé à partir des sources. Il ne s'affiche que si chacune a son `energy_entity`.
+
+```yaml
+type: custom:energy-flow-card-plus
+mode: power
+entities:
+  grid:
+    entity: sensor.grid_power
+    energy_entity:
+      consumption: sensor.grid_import
+      production: sensor.grid_export
+  solar:
+    entity: sensor.solar_power
+    energy_entity: sensor.solar_energy
+  individual:
+    - entity: sensor.charger_power
+      energy_entity: sensor.charger_energy
+      energy_zero_tolerance: 100
+```
+
 `energy-flow-card-plus.js` est généré : les sources sont celles de [flixlix/flixlix-cards](https://github.com/flixlix/flixlix-cards) avec le patch de [`patches/`](patches), et `scripts/build.sh` le reconstruit.
 
 ---
